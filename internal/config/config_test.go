@@ -742,6 +742,165 @@ sync:
 	}
 }
 
+func TestMatchesMTimeUnbounded(t *testing.T) {
+	cfg := baseConfig()
+	for _, mtime := range []time.Time{
+		time.Time{},
+		time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2030, time.December, 31, 23, 59, 59, 999999999, time.UTC),
+	} {
+		if !cfg.MatchesMTime(mtime) {
+			t.Errorf("MatchesMTime(%v) = false, want true with no bounds", mtime)
+		}
+	}
+}
+
+func TestMatchesMTimeDateBounds(t *testing.T) {
+	tests := []struct {
+		name  string
+		since string
+		until string
+		mtime time.Time
+		want  bool
+	}{
+		{
+			name:  "start day includes midnight",
+			since: " 2025-01-01 ",
+			mtime: time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC),
+			want:  true,
+		},
+		{
+			name:  "before start day is rejected",
+			since: "2025-01-01",
+			mtime: time.Date(2024, time.December, 31, 23, 59, 59, 999999999, time.UTC),
+			want:  false,
+		},
+		{
+			name:  "end day includes final nanosecond",
+			until: " 2025-01-02 ",
+			mtime: time.Date(2025, time.January, 2, 23, 59, 59, 999999999, time.UTC),
+			want:  true,
+		},
+		{
+			name:  "next day midnight is rejected",
+			until: "2025-01-02",
+			mtime: time.Date(2025, time.January, 3, 0, 0, 0, 0, time.UTC),
+			want:  false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.Sync.Since = tt.since
+			cfg.Sync.Until = tt.until
+			if got := cfg.MatchesMTime(tt.mtime); got != tt.want {
+				t.Fatalf("MatchesMTime(%v) = %v, want %v", tt.mtime, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMatchesMTimeRFC3339Bounds(t *testing.T) {
+	cfg := baseConfig()
+	cfg.Sync.Since = "2025-01-01T12:00:00Z"
+	cfg.Sync.Until = "2025-01-02T12:00:00Z"
+
+	tests := []struct {
+		name  string
+		mtime time.Time
+		want  bool
+	}{
+		{name: "before since", mtime: time.Date(2025, time.January, 1, 11, 59, 59, 0, time.UTC), want: false},
+		{name: "since is inclusive", mtime: time.Date(2025, time.January, 1, 12, 0, 0, 0, time.UTC), want: true},
+		{name: "same instant with offset is inclusive", mtime: time.Date(2025, time.January, 1, 13, 0, 0, 0, time.FixedZone("", 3600)), want: true},
+		{name: "between bounds", mtime: time.Date(2025, time.January, 1, 13, 0, 0, 0, time.UTC), want: true},
+		{name: "until is inclusive", mtime: time.Date(2025, time.January, 2, 12, 0, 0, 0, time.UTC), want: true},
+		{name: "after until", mtime: time.Date(2025, time.January, 2, 12, 0, 0, 1, time.UTC), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cfg.MatchesMTime(tt.mtime); got != tt.want {
+				t.Fatalf("MatchesMTime(%v) = %v, want %v", tt.mtime, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateDateBounds(t *testing.T) {
+	tests := []struct {
+		name           string
+		since          string
+		until          string
+		wantSubstrings []string
+	}{
+		{name: "malformed since", since: "not-a-date", wantSubstrings: []string{"sync.since"}},
+		{name: "malformed until", until: "not-a-date", wantSubstrings: []string{"sync.until"}},
+		{name: "since after until", since: "2025-02-01", until: "2025-01-01", wantSubstrings: []string{"sync.since", "sync.until"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.Sync.Since = tt.since
+			cfg.Sync.Until = tt.until
+			err := cfg.validate()
+			if err == nil {
+				t.Fatal("validate() = nil, want an error")
+			}
+			for _, want := range tt.wantSubstrings {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want substring %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestMatchesMTimeRejectsMalformedBound(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		since string
+		until string
+	}{
+		{name: "since", since: "not-a-date"},
+		{name: "until", until: "not-a-date"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.Sync.Since = tt.since
+			cfg.Sync.Until = tt.until
+			if cfg.MatchesMTime(time.Now()) {
+				t.Fatal("MatchesMTime() = true with a malformed bound")
+			}
+		})
+	}
+}
+
+func TestLoadDateBounds(t *testing.T) {
+	contents := `sftp:
+  host: example.com
+  user: test
+  remote_path: /photos
+local_path: /tmp/sync
+sync:
+  since: "2025-01-01"
+  until: "2025-01-31"
+`
+	path := writeSecretTestConfig(t, contents, 0600)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Sync.Since != "2025-01-01" || cfg.Sync.Until != "2025-01-31" {
+		t.Fatalf("date bounds = (%q, %q), want (2025-01-01, 2025-01-31)", cfg.Sync.Since, cfg.Sync.Until)
+	}
+	if !cfg.MatchesMTime(time.Date(2025, time.January, 15, 12, 0, 0, 0, time.UTC)) {
+		t.Fatal("MatchesMTime() = false for a time within loaded bounds")
+	}
+}
+
 func TestLoadRejectsInvalidGlobPatterns(t *testing.T) {
 	tests := []struct {
 		name          string

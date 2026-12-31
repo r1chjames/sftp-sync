@@ -107,11 +107,33 @@ type SyncConfig struct {
 	Verify          string            `yaml:"verify"`            // "size" or "sha256"
 	GroupSidecars   *bool             `yaml:"group_sidecars"`    // nil defaults to true
 	MaxBytesPerSec  int64             `yaml:"max_bytes_per_sec"` // 0 means unlimited; negative is rejected
+	Since           string            `yaml:"since"`
+	Until           string            `yaml:"until"`
 	QuietHours      *QuietHoursConfig `yaml:"quiet_hours"`
 }
 
 func (c SyncConfig) ShouldGroupSidecars() bool {
 	return c.GroupSidecars == nil || *c.GroupSidecars
+}
+
+// parseDateBound parses a date-only or RFC3339 bound. A date-only end bound
+// includes the entire day through its final nanosecond.
+func parseDateBound(value string, endOfDay bool) (time.Time, bool, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, false, nil
+	}
+	if date, err := time.Parse("2006-01-02", value); err == nil {
+		if endOfDay {
+			date = date.Add(24*time.Hour - time.Nanosecond)
+		}
+		return date, true, nil
+	}
+	instant, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("%q must be YYYY-MM-DD or RFC3339", value)
+	}
+	return instant, true, nil
 }
 
 type Config struct {
@@ -201,6 +223,17 @@ func (c *Config) validate() error {
 	}
 	if c.Sync.Interval <= 0 {
 		return fmt.Errorf("sync.interval must be greater than zero")
+	}
+	since, sinceSet, err := parseDateBound(c.Sync.Since, false)
+	if err != nil {
+		return fmt.Errorf("sync.since: %w", err)
+	}
+	until, untilSet, err := parseDateBound(c.Sync.Until, true)
+	if err != nil {
+		return fmt.Errorf("sync.until: %w", err)
+	}
+	if sinceSet && untilSet && since.After(until) {
+		return fmt.Errorf("sync.since must not be after sync.until")
 	}
 	if c.Sync.FolderStructure == "" {
 		c.Sync.FolderStructure = "none"
@@ -299,6 +332,22 @@ func ExpandHome(path string) string {
 		return path
 	}
 	return home + path[1:]
+}
+
+// MatchesMTime reports whether mtime falls within the configured sync bounds.
+func (c *Config) MatchesMTime(mtime time.Time) bool {
+	since, sinceSet, err := parseDateBound(c.Sync.Since, false)
+	if err != nil {
+		return false
+	}
+	until, untilSet, err := parseDateBound(c.Sync.Until, true)
+	if err != nil {
+		return false
+	}
+	if !sinceSet && !untilSet {
+		return true
+	}
+	return (!sinceSet || !mtime.Before(since)) && (!untilSet || !mtime.After(until))
 }
 
 // MatchesPath reports whether remotePath passes the sync filters: exclude wins

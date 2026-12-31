@@ -93,7 +93,7 @@ func (d *DryRunner) DryRun(ctx context.Context, cfg *config.Config) DryRunResult
 	s := &Syncer{cfg: cfg}
 	for _, f := range walk.Files {
 		result.RemoteFiles++
-		if !s.matchesFilter(f.Path) {
+		if !s.matchesFilter(f.Path) || !s.cfg.MatchesMTime(f.MTime) {
 			result.ExcludedFiles++
 			continue
 		}
