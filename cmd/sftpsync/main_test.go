@@ -354,3 +354,31 @@ func TestRunRemoveReportsID(t *testing.T) {
 		t.Fatalf("calls = %v", c.calls)
 	}
 }
+
+func TestRunVersionDoesNotContactDaemon(t *testing.T) {
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-version"}, {"-v"}} {
+		t.Run(args[0], func(t *testing.T) {
+			c := &fakeClient{err: errors.New("daemon must not be contacted")}
+			code, stdout, stderr := runCLI(t, c, args...)
+
+			if code != exitOK {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+			}
+			if stdout != version+"\n" {
+				t.Fatalf("stdout = %q, want %q", stdout, version+"\n")
+			}
+			if stderr != "" {
+				t.Fatalf("stderr = %q, want no output", stderr)
+			}
+			if len(c.calls) != 0 {
+				t.Fatalf("client was called with %v", c.calls)
+			}
+		})
+	}
+}
+
+func TestUsageListsVersionCommand(t *testing.T) {
+	if !strings.Contains(usageText, "  version") {
+		t.Fatalf("usageText does not list the version command:\n%s", usageText)
+	}
+}
