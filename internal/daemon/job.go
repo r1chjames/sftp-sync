@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/r1chjames/sftp-sync/internal/state"
 	"github.com/r1chjames/sftp-sync/internal/syncer"
 )
 
@@ -34,6 +35,7 @@ type Job struct {
 	// reveal the destination without parsing the config file themselves.
 	LocalPath string `json:"local_path,omitempty"`
 	syncer    jobSyncer
+	history   *state.HistoryStore
 }
 
 // JobResponse is the JSON-serialisable representation of a Job including live status.

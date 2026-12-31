@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/r1chjames/sftp-sync/internal/apiclient"
 	"github.com/r1chjames/sftp-sync/internal/daemon"
 	"github.com/r1chjames/sftp-sync/internal/selfmanage"
+	"github.com/r1chjames/sftp-sync/internal/state"
 )
 
 func TestFormatBatch(t *testing.T) {
@@ -49,10 +51,23 @@ func TestFormatBatch(t *testing.T) {
 // fakeClient is a jobClient that records calls and returns canned results, so
 // command dispatch can be tested without a daemon.
 type fakeClient struct {
-	jobs   []daemon.JobResponse
-	err    error
-	calls  []string
-	lastID string
+	jobs           []daemon.JobResponse
+	err            error
+	calls          []string
+	lastID         string
+	historyPages   map[string]state.HistoryPage
+	historyErr     error
+	historyOutcome string
+	historyLimit   int
+	historyCursor  string
+	historyCalls   []historyCall
+}
+
+type historyCall struct {
+	id      string
+	outcome string
+	limit   int
+	cursor  string
 }
 
 func (f *fakeClient) record(call, id string) {
@@ -111,6 +126,29 @@ func (f *fakeClient) ReloadJob(id string) (daemon.JobResponse, error) {
 		return daemon.JobResponse{}, f.err
 	}
 	return daemon.JobResponse{ID: id, Status: daemon.StatusResponse{Phase: "idle"}}, nil
+}
+
+func (f *fakeClient) JobHistory(id, outcome string, limit int, cursor string) (state.HistoryPage, error) {
+	f.record("history", id)
+	f.historyOutcome = outcome
+	f.historyLimit = limit
+	f.historyCursor = cursor
+	f.historyCalls = append(f.historyCalls, historyCall{id: id, outcome: outcome, limit: limit, cursor: cursor})
+	if f.historyErr != nil {
+		return state.HistoryPage{}, f.historyErr
+	}
+	if f.historyPages != nil {
+		if page, ok := f.historyPages[id]; ok {
+			if page.Items == nil {
+				page.Items = []state.HistoryEntry{}
+			}
+			return page, nil
+		}
+	}
+	if f.err != nil {
+		return state.HistoryPage{}, f.err
+	}
+	return state.HistoryPage{Items: []state.HistoryEntry{}}, nil
 }
 
 func (f *fakeClient) Shutdown() error {
@@ -1060,5 +1098,294 @@ func TestUsageListsDoctorAndJSON(t *testing.T) {
 		if !strings.Contains(usageText, want) {
 			t.Fatalf("usageText missing %q:\n%s", want, usageText)
 		}
+	}
+}
+
+func TestRunHistorySingleJob(t *testing.T) {
+	t1 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	t2 := time.Date(2026, 1, 2, 2, 4, 5, 0, time.UTC)
+	c := &fakeClient{historyPages: map[string]state.HistoryPage{
+		"abc12345": {Items: []state.HistoryEntry{
+			{Time: t1, Path: "/photos/IMG_0001.ARW", Outcome: state.OutcomeImported, Bytes: 2048, Detail: "ok"},
+			{Time: t2, Path: "/photos/IMG_0002.ARW", Outcome: state.OutcomeFailed, Error: "permission denied"},
+		}},
+	}}
+
+	code, stdout, stderr := runCLI(t, c, "history", "abc12345")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	for _, want := range []string{
+		"2026-01-02 03:04:05",
+		"2026-01-02 02:04:05",
+		"/photos/IMG_0001.ARW",
+		"imported",
+		"/photos/IMG_0002.ARW",
+		"failed",
+		"permission denied",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "{") {
+		t.Fatalf("stdout should not be JSON:\n%s", stdout)
+	}
+	if len(c.calls) != 1 || c.calls[0] != "history" {
+		t.Fatalf("calls = %v, want only [history]", c.calls)
+	}
+	if c.lastID != "abc12345" {
+		t.Fatalf("history id = %q, want abc12345", c.lastID)
+	}
+	if c.historyLimit != 100 {
+		t.Fatalf("history limit = %d, want 100", c.historyLimit)
+	}
+	if c.historyCursor != "" {
+		t.Fatalf("history cursor = %q, want empty", c.historyCursor)
+	}
+}
+
+func TestRunHistoryAllJobs(t *testing.T) {
+	jobs := []daemon.JobResponse{
+		{ID: "aaaaaaaa", Name: "Sony A7IV", ConfigPath: "/tmp/a.yaml"},
+		{ID: "bbbbbbbb", ConfigPath: "/tmp/photos.yaml"},
+	}
+	newest := time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC)
+	middle := time.Date(2026, 1, 3, 11, 0, 0, 0, time.UTC)
+	oldest := time.Date(2026, 1, 3, 10, 0, 0, 0, time.UTC)
+	c := &fakeClient{
+		jobs: jobs,
+		historyPages: map[string]state.HistoryPage{
+			"aaaaaaaa": {Items: []state.HistoryEntry{
+				{Time: oldest, Path: "/a/old.ARW", Outcome: state.OutcomeImported},
+				{Time: newest, Path: "/a/new.ARW", Outcome: state.OutcomeImported},
+			}},
+			"bbbbbbbb": {Items: []state.HistoryEntry{
+				{Time: middle, Path: "/b/mid.ARW", Outcome: state.OutcomeRenamed},
+			}},
+		},
+	}
+
+	code, stdout, stderr := runCLI(t, c, "history")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	for _, want := range []string{"Sony A7IV", "aaaaaaaa", "photos", "bbbbbbbb"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	newIdx := strings.Index(stdout, "/a/new.ARW")
+	midIdx := strings.Index(stdout, "/b/mid.ARW")
+	oldIdx := strings.Index(stdout, "/a/old.ARW")
+	if newIdx < 0 || midIdx < 0 || oldIdx < 0 {
+		t.Fatalf("stdout missing entries:\n%s", stdout)
+	}
+	if !(newIdx < midIdx && midIdx < oldIdx) {
+		t.Fatalf("entries not newest-first: new=%d mid=%d old=%d\n%s", newIdx, midIdx, oldIdx, stdout)
+	}
+	if len(c.calls) != 3 || c.calls[0] != "list" || c.calls[1] != "history" || c.calls[2] != "history" {
+		t.Fatalf("calls = %v, want list then history for each job", c.calls)
+	}
+}
+
+func TestRunHistoryOutcomeFlag(t *testing.T) {
+	for _, args := range [][]string{
+		{"history", "abc12345", "--outcome", "renamed"},
+		{"history", "--outcome", "renamed", "abc12345"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			c := &fakeClient{}
+			code, _, stderr := runCLI(t, c, args...)
+			if code != exitOK {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+			}
+			if c.historyOutcome != "renamed" {
+				t.Fatalf("history outcome = %q, want renamed", c.historyOutcome)
+			}
+		})
+	}
+}
+
+func TestRunHistoryLimitAllJobs(t *testing.T) {
+	jobs := []daemon.JobResponse{
+		{ID: "aaaaaaaa", Name: "Sony A7IV", ConfigPath: "/tmp/a.yaml"},
+		{ID: "bbbbbbbb", ConfigPath: "/tmp/photos.yaml"},
+	}
+	t1 := time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 1, 3, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 1, 3, 10, 0, 0, 0, time.UTC)
+	c := &fakeClient{
+		jobs: jobs,
+		historyPages: map[string]state.HistoryPage{
+			"aaaaaaaa": {Items: []state.HistoryEntry{
+				{Time: t1, Path: "/a/newest.ARW", Outcome: state.OutcomeImported},
+				{Time: t3, Path: "/a/oldest.ARW", Outcome: state.OutcomeImported},
+			}},
+			"bbbbbbbb": {Items: []state.HistoryEntry{
+				{Time: t2, Path: "/b/middle.ARW", Outcome: state.OutcomeImported},
+			}},
+		},
+	}
+
+	code, stdout, stderr := runCLI(t, c, "history", "--limit", "2")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if !strings.Contains(stdout, "/a/newest.ARW") || !strings.Contains(stdout, "/b/middle.ARW") {
+		t.Fatalf("stdout missing newest two entries:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "/a/oldest.ARW") {
+		t.Fatalf("stdout should drop the oldest entry:\n%s", stdout)
+	}
+	if len(c.historyCalls) != 2 {
+		t.Fatalf("history calls = %d, want 2", len(c.historyCalls))
+	}
+	for _, hc := range c.historyCalls {
+		if hc.limit != 2 {
+			t.Fatalf("history call %+v limit = %d, want 2", hc, hc.limit)
+		}
+	}
+}
+
+func TestRunHistoryRejectsInvalidLimit(t *testing.T) {
+	for _, args := range [][]string{
+		{"history", "abc12345", "--limit", "0"},
+		{"history", "abc12345", "--limit=-1"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			c := &fakeClient{}
+			code, stdout, stderr := runCLI(t, c, args...)
+			if code != exitUsage {
+				t.Fatalf("exit code = %d, want %d", code, exitUsage)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q, want no output", stdout)
+			}
+			if !strings.Contains(stderr, "--limit must be >= 1") {
+				t.Fatalf("stderr = %q, want --limit hint", stderr)
+			}
+			if len(c.calls) != 0 {
+				t.Fatalf("client was called with %v", c.calls)
+			}
+		})
+	}
+}
+
+func TestRunHistoryJSON(t *testing.T) {
+	t1 := time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 1, 3, 11, 0, 0, 0, time.UTC)
+	entriesA := []state.HistoryEntry{
+		{Time: t1, Path: "/a/one.ARW", Outcome: state.OutcomeImported, Bytes: 1234, Detail: "imported"},
+	}
+	entriesB := []state.HistoryEntry{
+		{Time: t2, Path: "/b/two.ARW", Outcome: state.OutcomeFailed, Bytes: 0, Error: "permission denied"},
+	}
+
+	t.Run("single job", func(t *testing.T) {
+		c := &fakeClient{historyPages: map[string]state.HistoryPage{"abc12345": {Items: entriesA}}}
+		code, stdout, stderr := runCLI(t, c, "history", "abc12345", "--json")
+		if code != exitOK {
+			t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+		}
+		var got []historyRecord
+		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+			t.Fatalf("unmarshal stdout: %v\nstdout = %q", err, stdout)
+		}
+		if len(got) != 1 {
+			t.Fatalf("got %d records, want 1", len(got))
+		}
+		r := got[0]
+		if r.JobID != "abc12345" || !r.Time.Equal(t1) || r.Path != "/a/one.ARW" || r.Outcome != state.OutcomeImported || r.Bytes != 1234 || r.Detail != "imported" || r.Error != "" {
+			t.Fatalf("record = %+v, want fields to match", r)
+		}
+	})
+
+	t.Run("all jobs", func(t *testing.T) {
+		c := &fakeClient{
+			jobs: []daemon.JobResponse{
+				{ID: "aaaaaaaa", Name: "Sony A7IV", ConfigPath: "/tmp/a.yaml"},
+				{ID: "bbbbbbbb", ConfigPath: "/tmp/photos.yaml"},
+			},
+			historyPages: map[string]state.HistoryPage{
+				"aaaaaaaa": {Items: entriesA},
+				"bbbbbbbb": {Items: entriesB},
+			},
+		}
+		code, stdout, stderr := runCLI(t, c, "history", "--json")
+		if code != exitOK {
+			t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+		}
+		var got []historyRecord
+		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+			t.Fatalf("unmarshal stdout: %v\nstdout = %q", err, stdout)
+		}
+		if len(got) != 2 {
+			t.Fatalf("got %d records, want 2", len(got))
+		}
+		if got[0].JobID != "aaaaaaaa" || got[0].JobName != "Sony A7IV" || got[0].Path != "/a/one.ARW" || got[0].Outcome != state.OutcomeImported || got[0].Bytes != 1234 || got[0].Detail != "imported" {
+			t.Fatalf("record[0] = %+v, want fields to match", got[0])
+		}
+		if got[1].JobID != "bbbbbbbb" || got[1].JobName != "photos" || !got[1].Time.Equal(t2) || got[1].Path != "/b/two.ARW" || got[1].Outcome != state.OutcomeFailed || got[1].Bytes != 0 || got[1].Error != "permission denied" {
+			t.Fatalf("record[1] = %+v, want fields to match", got[1])
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		code, stdout, stderr := runCLI(t, &fakeClient{}, "history", "abc12345", "--json")
+		if code != exitOK {
+			t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+		}
+		if strings.TrimSpace(stdout) != "[]" {
+			t.Fatalf("stdout = %q, want []", stdout)
+		}
+	})
+}
+
+func TestRunHistoryRejectsInvalidArguments(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "unknown flag", args: []string{"history", "--bogus"}, want: "usage: sftpsync history"},
+		{name: "unknown flag before id", args: []string{"history", "--bogus", "abc12345"}, want: "usage: sftpsync history"},
+		{name: "unknown flag after id", args: []string{"history", "abc12345", "--bogus"}, want: "usage: sftpsync history"},
+		{name: "extra positional", args: []string{"history", "abc12345", "extra"}, want: "unexpected argument: extra"},
+		{name: "invalid outcome", args: []string{"history", "abc12345", "--outcome", "bogus"}, want: "invalid outcome: bogus"},
+		{name: "non-integer limit", args: []string{"history", "abc12345", "--limit", "nope"}, want: "usage: sftpsync history"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &fakeClient{}
+			code, stdout, stderr := runCLI(t, c, tt.args...)
+			if code != exitUsage {
+				t.Fatalf("exit code = %d, want %d", code, exitUsage)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q, want no output", stdout)
+			}
+			if !strings.Contains(stderr, tt.want) {
+				t.Fatalf("stderr = %q, want %q", stderr, tt.want)
+			}
+			if len(c.calls) != 0 {
+				t.Fatalf("client was called with %v", c.calls)
+			}
+		})
+	}
+}
+
+func TestRunHistoryReportsUnreachableDaemon(t *testing.T) {
+	for _, args := range [][]string{{"history", "abc12345"}, {"history"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			c := &fakeClient{err: &apiclient.UnreachableError{Err: errors.New("dial unix: connection refused")}}
+			code, _, stderr := runCLI(t, c, args...)
+			if code != exitFailure {
+				t.Fatalf("exit code = %d, want %d", code, exitFailure)
+			}
+			if !strings.Contains(stderr, "cannot reach daemon (is it running?)") || !strings.Contains(stderr, "connection refused") {
+				t.Fatalf("stderr = %q, want the daemon hint and the cause", stderr)
+			}
+		})
 	}
 }

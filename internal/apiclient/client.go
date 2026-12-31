@@ -8,10 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/r1chjames/sftp-sync/internal/daemon"
+	"github.com/r1chjames/sftp-sync/internal/state"
 )
 
 // defaultBaseURL is the authority for requests; the transport dials the Unix
@@ -124,6 +127,45 @@ func (c *Client) ListJobs() ([]daemon.JobResponse, error) {
 		return nil, fmt.Errorf("decode: %w", err)
 	}
 	return jobs, nil
+}
+
+// JobHistory returns a page of transfer history for a job.
+func (c *Client) JobHistory(id, outcome string, limit int, cursor string) (state.HistoryPage, error) {
+	target := c.baseURL + "/jobs/" + id + "/history"
+	query := url.Values{}
+	if outcome != "" {
+		query.Set("outcome", outcome)
+	}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	if cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	if encoded := query.Encode(); encoded != "" {
+		target += "?" + encoded
+	}
+
+	resp, err := c.get(target)
+	if err != nil {
+		return state.HistoryPage{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return state.HistoryPage{}, fmt.Errorf("job %s not found", id)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return state.HistoryPage{}, responseError(resp)
+	}
+
+	var page state.HistoryPage
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return state.HistoryPage{}, fmt.Errorf("decode: %w", err)
+	}
+	if page.Items == nil {
+		page.Items = []state.HistoryEntry{}
+	}
+	return page, nil
 }
 
 func (c *Client) AddJob(configPath string) (daemon.JobResponse, error) {

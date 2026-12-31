@@ -103,6 +103,10 @@ type Syncer struct {
 	// an SFTP server; production code always uses (*Syncer).sync.
 	syncFn func(context.Context) error
 
+	// onOutcome receives one history entry per settled file. Nil means no
+	// history sink.
+	onOutcome func(state.HistoryEntry)
+
 	// limiter is shared by all download workers of this job. Nil means no
 	// bandwidth limit.
 	limiter *rateLimiter
@@ -138,6 +142,24 @@ func (s *Syncer) clockNow() time.Time {
 		return s.now()
 	}
 	return time.Now()
+}
+
+// SetHistory installs the callback that receives one entry per file outcome.
+func (s *Syncer) SetHistory(fn func(state.HistoryEntry)) {
+	s.mu.Lock()
+	s.onOutcome = fn
+	s.mu.Unlock()
+}
+
+// recordHistory copies the callback under the lock so it is never invoked
+// while holding mu.
+func (s *Syncer) recordHistory(entry state.HistoryEntry) {
+	s.mu.RLock()
+	fn := s.onOutcome
+	s.mu.RUnlock()
+	if fn != nil {
+		fn(entry)
+	}
 }
 
 // Pause stops the job from starting new scans or downloads. A cycle that is
@@ -939,16 +961,38 @@ func (s *Syncer) applyDownloadOutcomes(outcomes []downloadOutcome, attempted, to
 			result.Failed++
 			result.Failures = append(result.Failures, fileFailure{Path: r.file.Path, Err: r.err})
 			log.Printf("download failed %s: %v", r.file.Path, r.err)
+			s.recordHistory(state.HistoryEntry{
+				Time:    s.clockNow(),
+				Path:    r.file.Path,
+				Outcome: state.OutcomeFailed,
+				Error:   truncateText(r.err.Error(), maxFailureDetail),
+			})
 			continue
 		}
 		if r.skipped {
 			result.Skipped++
+			s.recordHistory(state.HistoryEntry{
+				Time:    s.clockNow(),
+				Path:    r.file.Path,
+				Outcome: state.OutcomeSkipped,
+			})
 			continue
 		}
 
 		result.Completed++
 		log.Printf("synced: %s", r.file.Path)
 		s.manifest.Set(r.file.Path, entryFor(r.file, r.localPath, r.digest))
+		entry := state.HistoryEntry{
+			Time:    s.clockNow(),
+			Path:    r.file.Path,
+			Outcome: state.OutcomeImported,
+			Bytes:   r.file.Size,
+		}
+		if r.localPath != "" && filepath.Base(r.localPath) != filepath.Base(r.file.Path) {
+			entry.Outcome = state.OutcomeRenamed
+			entry.Detail = filepath.Base(r.localPath)
+		}
+		s.recordHistory(entry)
 	}
 
 	return result

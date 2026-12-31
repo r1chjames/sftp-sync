@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/r1chjames/sftp-sync/internal/humanize"
 	"github.com/r1chjames/sftp-sync/internal/logfile"
 	"github.com/r1chjames/sftp-sync/internal/selfmanage"
+	"github.com/r1chjames/sftp-sync/internal/state"
 )
 
 // Exit codes. Usage errors are separated from request failures so scripts can
@@ -38,6 +41,7 @@ type jobClient interface {
 	PauseJob(id string) (daemon.JobResponse, error)
 	ResumeJob(id string) (daemon.JobResponse, error)
 	ReloadJob(id string) (daemon.JobResponse, error)
+	JobHistory(id, outcome string, limit int, cursor string) (state.HistoryPage, error)
 	Shutdown() error
 }
 
@@ -76,6 +80,8 @@ commands:
                       remove sftpsync and its service (--purge deletes data)
   logs [<id>] [-f] [--lines N]
                       show daemon log entries, optionally for one job
+  history [<id>] [--outcome <o>] [--limit N] [--json]
+                      show recent transfer outcomes (all jobs if no id given)
   version [--json]    print the client version
 
 exit codes:
@@ -137,6 +143,9 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 
 	case "logs":
 		return runLogs(args[1:], stdout, stderr)
+
+	case "history":
+		return runHistory(c, args[1:], stdout, stderr)
 
 	case "sync", "pause", "resume":
 		if !hasArg {
@@ -381,6 +390,171 @@ func runLogs(args []string, stdout, stderr io.Writer) int {
 		return failedf(stderr, "logs: %v", err)
 	}
 	return exitOK
+}
+
+// historyRecord is one transfer outcome in a merged, cross-job history view.
+type historyRecord struct {
+	JobID   string    `json:"job_id"`
+	JobName string    `json:"job_name,omitempty"`
+	Time    time.Time `json:"time"`
+	Path    string    `json:"path"`
+	Outcome string    `json:"outcome"`
+	Bytes   int64     `json:"bytes"`
+	Detail  string    `json:"detail,omitempty"`
+	Error   string    `json:"error,omitempty"`
+}
+
+func historyRecords(jobID, jobName string, entries []state.HistoryEntry) []historyRecord {
+	records := make([]historyRecord, 0, len(entries))
+	for _, e := range entries {
+		records = append(records, historyRecord{
+			JobID:   jobID,
+			JobName: jobName,
+			Time:    e.Time,
+			Path:    e.Path,
+			Outcome: e.Outcome,
+			Bytes:   e.Bytes,
+			Detail:  e.Detail,
+			Error:   e.Error,
+		})
+	}
+	return records
+}
+
+func runHistory(c jobClient, args []string, stdout, stderr io.Writer) int {
+	const usage = "history [<id>] [--outcome <o>] [--limit N] [--json]"
+
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var outcome string
+	var limit int
+	var asJSON bool
+	fs.StringVar(&outcome, "outcome", "", "filter by outcome")
+	fs.IntVar(&limit, "limit", 100, "maximum number of entries to show")
+	fs.BoolVar(&asJSON, "json", false, "emit JSON")
+
+	// The flag package stops at the first positional argument, so parse again
+	// on the remainder to allow flags before or after the optional job id.
+	var positional []string
+	rest := args
+	for len(rest) > 0 {
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprint(stderr, usageText)
+				return exitOK
+			}
+			fmt.Fprintf(stderr, "history: %v\n", err)
+			return usageError(stderr, usage)
+		}
+		rest = fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		positional = append(positional, rest[0])
+		rest = rest[1:]
+	}
+
+	if len(positional) > 1 {
+		fmt.Fprintf(stderr, "history: unexpected argument: %s\n", positional[1])
+		return usageError(stderr, usage)
+	}
+	if limit < 1 {
+		fmt.Fprintln(stderr, "history: --limit must be >= 1")
+		return usageError(stderr, usage)
+	}
+	if outcome != "" && !state.ValidOutcome(outcome) {
+		fmt.Fprintf(stderr, "history: invalid outcome: %s (want imported, renamed, skipped, or failed)\n", outcome)
+		return usageError(stderr, usage)
+	}
+
+	var records []historyRecord
+	if len(positional) == 1 {
+		id := positional[0]
+		page, err := c.JobHistory(id, outcome, limit, "")
+		if err != nil {
+			return failedf(stderr, "%s", failureMessage(err))
+		}
+		records = historyRecords(id, "", page.Items)
+	} else {
+		jobs, err := c.ListJobs()
+		if err != nil {
+			return failedf(stderr, "%s", failureMessage(err))
+		}
+		if len(jobs) == 0 {
+			if asJSON {
+				writeJSON(stdout, []historyRecord{})
+			} else {
+				fmt.Fprintln(stdout, "no jobs")
+			}
+			return exitOK
+		}
+		records = []historyRecord{}
+		for _, j := range jobs {
+			page, err := c.JobHistory(j.ID, outcome, limit, "")
+			if err != nil {
+				return failedf(stderr, "%s", failureMessage(err))
+			}
+			records = append(records, historyRecords(j.ID, j.DisplayName(), page.Items)...)
+		}
+		sort.SliceStable(records, func(i, k int) bool {
+			return records[i].Time.After(records[k].Time)
+		})
+		if len(records) > limit {
+			records = records[:limit]
+		}
+	}
+
+	if asJSON {
+		if records == nil {
+			records = []historyRecord{}
+		}
+		writeJSON(stdout, records)
+		return exitOK
+	}
+	if len(records) == 0 {
+		fmt.Fprintln(stdout, "no history")
+		return exitOK
+	}
+	printHistory(stdout, records, len(positional) == 0)
+	return exitOK
+}
+
+var cellReplacer = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ")
+
+func sanitizeCell(s string) string {
+	return cellReplacer.Replace(s)
+}
+
+func printHistory(w io.Writer, records []historyRecord, showJob bool) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	header := "TIME\tJOB\tREMOTE FILE\tOUTCOME\tBYTES\tDETAIL"
+	if !showJob {
+		header = "TIME\tREMOTE FILE\tOUTCOME\tBYTES\tDETAIL"
+	}
+	fmt.Fprintln(tw, header)
+	for _, r := range records {
+		detail := r.Error
+		if detail == "" {
+			detail = r.Detail
+		}
+		if detail == "" {
+			detail = "-"
+		}
+		cells := []string{formatTime(r.Time)}
+		if showJob {
+			label := r.JobID
+			if r.JobName != "" && r.JobName != r.JobID {
+				label = fmt.Sprintf("%s (%s)", r.JobName, r.JobID)
+			}
+			cells = append(cells, label)
+		}
+		cells = append(cells, r.Path, r.Outcome, humanize.Bytes(r.Bytes), detail)
+		for i := range cells {
+			cells[i] = sanitizeCell(cells[i])
+		}
+		fmt.Fprintln(tw, strings.Join(cells, "\t"))
+	}
+	tw.Flush()
 }
 
 func controlJob(c jobClient, action, id string) (daemon.JobResponse, error) {
