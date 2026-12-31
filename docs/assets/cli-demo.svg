@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 480" width="760" height="480" role="img" aria-labelledby="cli-demo-title cli-demo-desc">
+  <title id="cli-demo-title">sftpsync CLI demo</title>
+  <desc id="cli-demo-desc">Animated terminal transcript showing sftpsync status a1b2c3d4, sftpsync test on a job config, and sftpsync doctor. Status reports a downloading job at 18 of 64 files, 2.6 MB of 5.0 MB (51%), current file 2024/06/15/IMG_0042.CR3. Test reports config valid, connected yes, 96 remote files with 64 eligible and 3.9 GB, a writable destination, sufficient free space, and a sample eligible file. Doctor reports sftpsync version v0.1.11, OK for daemon and socket, a WARN for ssh_agent with the fix line, and 9 checks: 8 ok, 1 warnings, 0 failures.</desc>
+
+  <style>
+    text {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 13px;
+      white-space: pre;
+    }
+    .frame { fill: #0B1220; stroke: #263449; stroke-width: 1; }
+    .bar { fill: #131C2B; }
+    .bar-line { stroke: #263449; stroke-width: 1; }
+    .dot { fill: #475569; }
+    .title { font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 11.5px; font-weight: 600; fill: #9FB0C7; }
+    .ink { fill: #E6EDF7; }
+    .muted { fill: #9FB0C7; }
+    .cmd { fill: #2DD4BF; font-weight: 600; }
+    .ok { fill: #4ADE80; }
+    .warn { fill: #FBBF24; }
+    .cursor { fill: #2DD4BF; opacity: 0; animation: cursorBlink 1s step-end 4.35s infinite; }
+    .line { opacity: 1; animation: lineIn 0.22s ease-out both; }
+    @keyframes lineIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes cursorBlink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .line { opacity: 1; animation: none; }
+      .cursor { opacity: 0; animation: none; }
+    }
+  </style>
+
+  <rect x="0.5" y="0.5" width="759" height="479" rx="12" class="frame"/>
+  <path d="M12 0.5h736a11.5 11.5 0 0 1 11.5 11.5v22h-759V12A11.5 11.5 0 0 1 12 0.5z" class="bar"/>
+  <line x1="0.5" y1="34" x2="759.5" y2="34" class="bar-line"/>
+  <circle cx="20" cy="17" r="4.5" class="dot"/>
+  <circle cx="35" cy="17" r="4.5" class="dot"/>
+  <circle cx="50" cy="17" r="4.5" class="dot"/>
+  <text x="72" y="21" class="title">sftpsync — terminal</text>
+
+  <text x="24" y="58" class="line cmd" style="animation-delay:0.10s">$ sftpsync status a1b2c3d4</text>
+  <text x="24" y="73.5" class="line ink" style="animation-delay:0.26s"><tspan class="muted">id:            </tspan>a1b2c3d4</text>
+  <text x="24" y="89" class="line ink" style="animation-delay:0.42s"><tspan class="muted">name:          </tspan>Field SSD</text>
+  <text x="24" y="104.5" class="line ink" style="animation-delay:0.58s"><tspan class="muted">phase:         </tspan><tspan class="ok">downloading</tspan></text>
+  <text x="24" y="120" class="line ink" style="animation-delay:0.74s"><tspan class="muted">paused:        </tspan>no</text>
+  <text x="24" y="135.5" class="line ink" style="animation-delay:0.90s"><tspan class="muted">batch:         </tspan>18/64 complete, 0 failed, 46 remaining</text>
+  <text x="24" y="151" class="line ink" style="animation-delay:1.06s"><tspan class="muted">bytes:         </tspan>2.6 MB of 5.0 MB (51%)</text>
+  <text x="24" y="166.5" class="line ink" style="animation-delay:1.22s"><tspan class="muted">current file:  </tspan>2024/06/15/IMG_0042.CR3</text>
+  <text x="24" y="182" class="line ink" style="animation-delay:1.38s"><tspan class="muted">last success:  </tspan>2024-06-15 10:45:11</text>
+
+  <text x="24" y="197.5" class="line cmd" style="animation-delay:1.54s">$ sftpsync test ~/.config/sftpsync/jobs/field-ssd.yaml</text>
+  <text x="24" y="213" class="line ink" style="animation-delay:1.70s"><tspan class="muted">config valid: </tspan>/Users/richard/.config/sftpsync/jobs/field-ssd.yaml</text>
+  <text x="24" y="228.5" class="line ink" style="animation-delay:1.86s"><tspan class="muted">name: </tspan>Field SSD</text>
+  <text x="24" y="244" class="line ink" style="animation-delay:2.02s"><tspan class="muted">connected: </tspan><tspan class="ok">yes</tspan></text>
+  <text x="24" y="259.5" class="line ink" style="animation-delay:2.18s"><tspan class="muted">remote files: </tspan>96 (eligible: 64, bytes: 3.9 GB)</text>
+  <text x="24" y="275" class="line ink" style="animation-delay:2.34s"><tspan class="muted">destination: </tspan>/Volumes/Photos/2024 (writable)</text>
+  <text x="24" y="290.5" class="line ink" style="animation-delay:2.50s"><tspan class="muted">free space: </tspan>182.4 GB (sufficient)</text>
+  <text x="24" y="306" class="line ink" style="animation-delay:2.66s"><tspan class="muted">sample (up to 10 of 64 eligible):</tspan></text>
+  <text x="24" y="321.5" class="line ink" style="animation-delay:2.82s">  2.1 MB  /DCIM/100CANON/IMG_0042.CR3</text>
+
+  <text x="24" y="337" class="line cmd" style="animation-delay:2.98s">$ sftpsync doctor</text>
+  <text x="24" y="352.5" class="line ink" style="animation-delay:3.14s">sftpsync doctor (version v0.1.11)</text>
+  <text x="24" y="368" class="line ink" style="animation-delay:3.30s"><tspan class="ok">[OK]</tspan> daemon: daemon reachable (2 job(s))</text>
+  <text x="24" y="383.5" class="line ink" style="animation-delay:3.46s"><tspan class="ok">[OK]</tspan> socket: socket ready at /Users/richard/.local/share/sftpsync/daemon.sock</text>
+  <text x="24" y="399" class="line ink" style="animation-delay:3.62s"><tspan class="warn">[WARN]</tspan> ssh_agent: SSH_AUTH_SOCK is not set</text>
+  <text x="24" y="414.5" class="line muted" style="animation-delay:3.78s">     fix: run eval $(ssh-agent) and ssh-add if using agent auth;</text>
+  <text x="24" y="430" class="line muted" style="animation-delay:3.94s">          key or password auth still works</text>
+  <text x="24" y="445.5" class="line ink" style="animation-delay:4.10s"><tspan class="muted">9 checks: </tspan>8 ok, 1 warnings, 0 failures</text>
+
+  <rect x="24" y="453" width="8.4" height="14" rx="1" class="cursor"/>
+</svg>
