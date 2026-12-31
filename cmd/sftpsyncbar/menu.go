@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os/exec"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/r1chjames/sftp-sync/internal/apiclient"
 	"github.com/r1chjames/sftp-sync/internal/daemon"
 	"github.com/r1chjames/sftp-sync/internal/menubar"
+	"github.com/r1chjames/sftp-sync/internal/notify"
 )
 
 const maxSlots = 10
@@ -182,21 +184,26 @@ func setOptionalTitle(item *systray.MenuItem, title string) {
 }
 
 type appMenu struct {
-	daemonStatus    *systray.MenuItem
-	notice          *systray.MenuItem
-	noJobs          *systray.MenuItem
-	slots           [maxSlots]jobSlot
-	moreJobs        *systray.MenuItem
-	addItem         *systray.MenuItem
-	stopAllItem     *systray.MenuItem
-	startDaemonItem *systray.MenuItem
-	openLogItem     *systray.MenuItem
-	refreshItem     *systray.MenuItem
-	quitItem        *systray.MenuItem
+	daemonStatus      *systray.MenuItem
+	notice            *systray.MenuItem
+	noJobs            *systray.MenuItem
+	slots             [maxSlots]jobSlot
+	moreJobs          *systray.MenuItem
+	addItem           *systray.MenuItem
+	stopAllItem       *systray.MenuItem
+	startDaemonItem   *systray.MenuItem
+	openLogItem       *systray.MenuItem
+	refreshItem       *systray.MenuItem
+	notificationsItem *systray.MenuItem
+	tracker           *notify.Tracker
+	notifier          notify.Notifier
+	trackerMu         sync.Mutex
+	quitItem          *systray.MenuItem
 }
 
 func buildMenu() *appMenu {
 	m := &appMenu{}
+	m.tracker = notify.NewTracker()
 
 	m.daemonStatus = systray.AddMenuItem("Daemon: starting…", "")
 	m.daemonStatus.Disable()
@@ -244,6 +251,7 @@ func buildMenu() *appMenu {
 	m.startDaemonItem.Hide()
 	m.openLogItem = systray.AddMenuItem("Open Daemon Log", "Open the sync daemon's log file")
 	m.refreshItem = systray.AddMenuItem("Refresh Status", "Fetch the latest job status now")
+	m.notificationsItem = systray.AddMenuItemCheckbox("Notifications", "Show desktop notifications when a sync finishes or fails", true)
 	systray.AddSeparator()
 	m.quitItem = systray.AddMenuItem("Quit", "Quit sftpsync menu bar app")
 
@@ -265,6 +273,34 @@ func (m *appMenu) setNotice(message string) {
 func (m *appMenu) clearNotice() {
 	m.notice.SetTitle("")
 	m.notice.Hide()
+}
+
+func (m *appMenu) toggleNotifications() {
+	m.trackerMu.Lock()
+	m.tracker.Enabled = !m.tracker.Enabled
+	enabled := m.tracker.Enabled
+	m.trackerMu.Unlock()
+	if enabled {
+		m.notificationsItem.Check()
+	} else {
+		m.notificationsItem.Uncheck()
+	}
+}
+
+func (m *appMenu) notifyTracker(jobs []daemon.JobResponse) {
+	m.trackerMu.Lock()
+	events := m.tracker.Update(jobs)
+	m.trackerMu.Unlock()
+	if len(events) == 0 {
+		return
+	}
+	go func() {
+		for _, ev := range events {
+			if err := m.notifier.Send(ev); err != nil {
+				log.Printf("desktop notification failed: %v", err)
+			}
+		}
+	}()
 }
 
 // update refreshes the menu to reflect the current job list.
@@ -289,6 +325,8 @@ func (m *appMenu) update(jobs []daemon.JobResponse, err error) {
 	m.addItem.Enable()
 	m.stopAllItem.Show()
 	m.startDaemonItem.Hide()
+
+	m.notifyTracker(jobs)
 
 	for i := range m.slots {
 		s := &m.slots[i]
@@ -360,6 +398,7 @@ func (m *appMenu) menuEvents(r *refresher, client *apiclient.Client, mgr *Daemon
 		immediate(m.addItem.ClickedCh, func() { m.add(client, r) }),
 		immediate(m.stopAllItem.ClickedCh, func() { handleStopAll(client, r) }),
 		immediate(m.refreshItem.ClickedCh, r.now),
+		immediate(m.notificationsItem.ClickedCh, m.toggleNotifications),
 		immediate(m.quitItem.ClickedCh, systray.Quit),
 		immediate(m.openLogItem.ClickedCh, m.openLog),
 		immediate(m.startDaemonItem.ClickedCh, func() {
