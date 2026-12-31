@@ -1,673 +1,147 @@
-# Feature roadmap: implementation-ready GitHub issues
+# Product & Feature Roadmap
 
-The issues below are ordered by dependency. Each issue is intended to be small
-enough for one agent to implement and review independently.
+All Milestones 1–4 are complete (`v0.1.11`, 15 closed issues) and closed on
+GitHub. Milestones 5–9 are open on GitHub and ready for execution. Each issue
+is scoped for one small PR or split into sub-PRs where noted (`L`).
 
-## Milestone 1: Trustworthy live status
+## Product Owner decisions
 
-### Issue 1 — Add an explicit sync phase and accurate file counters
-
-**Suggested labels:** `enhancement`, `daemon`, `syncer`
-
-**Depends on:** nothing
-
-#### Goal
-
-Make job status describe what the syncer is currently doing rather than only the
-result of its last polling cycle.
-
-#### Scope
-
-Extend `internal/syncer.SyncStatus` with:
-
-- A typed phase with the values `idle`, `scanning`, `downloading`, `paused`, and
-  `error`.
-- The number of eligible remote files after extension filtering.
-- The number of files selected for the current batch.
-- Completed, failed, and remaining file counts for the current batch.
-- The current filename, if one is being downloaded.
-- The time the current scan or batch started.
-- A separate `LastSuccessfulSync` timestamp.
-
-Keep `LastError` as an `error` inside the syncer. Convert it to a string only in
-`internal/daemon/job.go`, where the existing JSON boundary already lives.
-
-Update status under the existing mutex. Return a complete value snapshot from
-`Status()`; callers must not receive references to mutable status data.
-
-#### Behavior
-
-- Set the phase to `scanning` before connecting and walking the remote tree.
-- Set the phase to `downloading` before starting a non-empty download batch.
-- Set the phase to `idle` after a completely successful cycle.
-- Set the phase to `error` when connection, walking, or any file download fails.
-- `LastSuccessfulSync` changes only after a cycle with no failures.
-- File totals count files that pass the configured extension filter, not every
-  regular file returned by the SFTP walk.
-- Batch counters reset when a new scan starts.
-- Preserve the current error until a later cycle succeeds; merely starting a
-  retry must not clear it.
-
-#### API and CLI changes
-
-Add matching JSON fields to `daemon.StatusResponse`. Update `sftpsync list` and
-`sftpsync status` to show the phase and meaningful batch counts. Existing JSON
-field names must remain compatible.
-
-#### Tests
-
-- Unit-test every phase transition through extracted status-update helpers or a
-  testable sync-cycle dependency; do not require a real SFTP server.
-- Test that filtered files are excluded from the eligible total.
-- Test that a failed cycle does not update `LastSuccessfulSync`.
-- Test `Job.toResponse()` with and without `LastError`.
-- Run `go test ./...` and `go vet ./...`.
-
-#### Acceptance criteria
-
-- A job reports `scanning`, `downloading`, `idle`, or `error` at the appropriate
-  point in a cycle.
-- Counters change while a batch runs and remain inspectable after failure.
-- A partial batch failure cannot be reported as a successful sync.
+- **Primary UI:** Embedded local Web UI (`sftpsync ui`, loopback-only with
+  per-session token auth) paired with the lightweight `sftpsyncbar` tray app.
+- **Distribution & signing:** Homebrew tap (e.g. `r1chjames/homebrew-tap`) is
+  planned once the tap repo is created. macOS code-signing & notarization
+  (#36) is **deferred** pending Apple Developer ID membership.
+- **Landing page:** Static site hosted on GitHub Pages
+  (`r1chjames.github.io/sftp-sync`).
+- **Platforms:** macOS and Linux only. **Windows is intentionally out of scope
+  for now.**
+- **WIP note:** At the time this roadmap was filed, uncommitted local work for
+  Live Photo / RAW+JPEG grouping existed in the shared checkout
+  (`internal/syncer/group.go`, `internal/syncer/group_test.go`, and edits to
+  `internal/syncer/syncer.go` and `README.md`) — tracked under #46.
 
 ---
 
-### Issue 2 — Report byte-level download progress
+## Completed milestones (closed)
 
-**Suggested labels:** `enhancement`, `syncer`, `sftp`
-
-**Depends on:** Issue 1
-
-#### Goal
-
-Provide enough data for CLI and menu-bar percentage progress without coupling
-UI code to the downloader.
-
-#### Scope
-
-Add byte counters to `SyncStatus` and `daemon.StatusResponse`:
-
-- `bytes_total`
-- `bytes_completed`
-- `current_file_bytes_total`
-- `current_file_bytes_completed`
-
-Change `internal/sftp.Client.DownloadTemp` to accept a progress callback or add a
-new progress-aware method used by the syncer. Instrument the existing copy with
-a small writer wrapper; do not buffer an entire photo in memory.
-
-#### Behavior
-
-- Batch total bytes are calculated from `RemoteFile.Size` before downloads
-  start.
-- Progress updates are concurrency-safe with multiple workers.
-- Aggregate completed bytes include bytes copied by all active workers.
-- Per-file fields represent one active file on a best-effort basis. They may
-  switch between files when multiple workers are active.
-- Failed or cancelled transfers must never make completed bytes exceed total
-  bytes.
-- Keep the existing temp-file and atomic rename behavior.
-
-Throttle status updates if necessary so the mutex is not acquired for every
-small read. A time threshold around 100–250 ms or a byte threshold is adequate.
-
-#### Tests
-
-- Test progress using an in-memory reader and temporary destination.
-- Test monotonic aggregate progress and exact final totals.
-- Test a failed copy and context cancellation.
-- Run `go test ./...` and `go vet ./...`.
-
-#### Acceptance criteria
-
-- Status consumers can calculate a stable batch percentage.
-- A completed successful batch reports equal total and completed bytes.
-- Atomic downloads still leave no final partial file after failure.
+- **Milestone 1 — Trustworthy live status** (3/3 closed)
+- **Milestone 2 — Per-job controls** (5/5 closed)
+- **Milestone 3 — Live macOS menu-bar experience** (3/3 closed)
+- **Milestone 4 — Photo-library safety** (4/4 closed)
 
 ---
 
-### Issue 3 — Add daemon/API status integration tests
+## Milestone 5 — Install, packaging & release polish
 
-**Suggested labels:** `testing`, `daemon`, `api`
+Goal: Make installing, updating, and uninstalling trustworthy, zero-friction,
+and bug-free on macOS and Linux.
 
-**Depends on:** Issues 1–2
-
-#### Goal
-
-Protect the status contract before controls and UI are built on top of it.
-
-#### Scope
-
-Add test seams for constructing a daemon job with a controllable sync status.
-Use `httptest` for handlers where possible; tests must not depend on the user's
-real home directory, Unix socket, SSH agent, or SFTP server.
-
-Cover:
-
-- `GET /jobs` with zero, one, and multiple jobs.
-- `GET /jobs/{id}` success and not found.
-- JSON encoding of phases, counters, timestamps, and `last_error`.
-- API client handling of non-2xx responses and malformed JSON.
-- Deterministic job ordering, preferably by `AddedAt` and then ID, so CLI and UI
-  do not reorder randomly on every refresh.
-
-#### Acceptance criteria
-
-- Status response behavior is exercised through HTTP, not only struct methods.
-- Tests are deterministic and pass under `go test -race ./...`.
-- No production endpoint behavior changes beyond deterministic ordering and
-  correct error handling.
-
-## Milestone 2: Per-job controls
-
-### Issue 4 — Add a coalescing “sync now” trigger to the syncer
-
-**Suggested labels:** `enhancement`, `syncer`
-
-**Depends on:** Issue 1
-
-#### Goal
-
-Allow an immediate poll without restarting a job or waiting for its interval.
-
-#### Scope
-
-Refactor `Syncer.run` so it waits on a reusable timer, context cancellation, and
-an immediate-sync channel. Add a public `SyncNow()` method.
-
-#### Behavior
-
-- `SyncNow()` wakes an idle syncer immediately.
-- Calls made during an active cycle coalesce into at most one additional cycle.
-- Repeated calls never run two cycles concurrently for the same job.
-- Cancellation stops the timer and closes the SFTP connection.
-- Avoid `time.After` in the permanent loop so abandoned timers are not created.
-
-#### Tests
-
-Use a fake cycle function or client abstraction to verify immediate triggering,
-coalescing, no overlap, interval operation, and cancellation.
-
-#### Acceptance criteria
-
-- An idle job begins scanning promptly after `SyncNow()`.
-- Ten requests during one active cycle cause no more than one follow-up cycle.
-- `go test -race ./...` finds no race.
+| Key | Issue | Size | Depends on | Summary |
+| --- | --- | --- | --- | --- |
+| 5.1 | [#31](https://github.com/r1chjames/sftp-sync/issues/31) Fix daemon log path mismatch and unify log location | S | — | Point LaunchAgent logs to `~/.local/share/sftpsync/sftpsyncd.log` to match `sftpsyncbar`; add rotation/size cap. |
+| 5.2 | [#32](https://github.com/r1chjames/sftp-sync/issues/32) Wire version flag and subcommand into `sftpsync`, `sftpsyncd`, and `sftpsyncbar` | S | — | Wire GoReleaser `ldflags`, add `version`/`--version`, and stamp `Info.plist` metadata. |
+| 5.3 | [#33](https://github.com/r1chjames/sftp-sync/issues/33) Harden `install.sh`: checksum verification, arch-aware macOS app, Linux systemd unit | M | #32 | SHA-256 verification (including `sftpsyncbar`), Intel macOS handling, `--no-gui`/`--no-service`/`--prefix`, Linux systemd user unit. |
+| 5.4 | [#34](https://github.com/r1chjames/sftp-sync/issues/34) Add `sftpsync uninstall` and `sftpsync upgrade` | M | #32, #33 | Safe self-upgrade with checksum verification and clean uninstall with optional `--purge`. |
+| 5.5 | [#35](https://github.com/r1chjames/sftp-sync/issues/35) Publish Homebrew formula and cask | M | #32, #33 | GoReleaser Homebrew formula (macOS/Linux + `brew services`) and macOS cask (pending tap repo). |
+| 5.6 | [#36](https://github.com/r1chjames/sftp-sync/issues/36) Code-sign and notarize macOS binaries and `sftpsyncbar.app` | M | #32 | **Deferred:** waiting on Apple Developer ID credentials. |
+| 5.7 | [#37](https://github.com/r1chjames/sftp-sync/issues/37) Refresh `README.md` and `CLAUDE.md` to match `v0.1.11` | S | — | Remove stale `v0.1.8` pin, check off SHA-256 verification, document `sftpsyncbar` and control endpoints. |
 
 ---
 
-### Issue 5 — Add runtime pause and resume to the syncer
+## Milestone 6 — Onboarding, configuration & credentials
 
-**Suggested labels:** `enhancement`, `syncer`
+Goal: Eliminate hand-edited YAML friction, plaintext passwords, and opaque
+SSH/connection errors.
 
-**Depends on:** Issues 1 and 4
-
-#### Goal
-
-Pause a job without deleting it or shutting down the daemon.
-
-#### Scope
-
-Add `Pause()`, `Resume()`, and `IsPaused()` to `Syncer` using explicit channels
-or mutex-protected state. Do not implement pause by stopping and recreating the
-syncer.
-
-#### Behavior
-
-- Pause prevents new scans and new downloads from starting.
-- Downloads already copying may finish and be committed atomically.
-- Once current workers finish, status becomes `paused`.
-- Resume changes the job to an active state and triggers an immediate scan.
-- Pause and resume are idempotent.
-- `SyncNow()` while paused records at most one request and runs it after resume.
-- `Stop()` must work from idle, active, and paused states without blocking.
-
-Document the finish-current-file behavior in method comments.
-
-#### Tests
-
-Test pausing while idle, scanning, and downloading; resume; repeated calls;
-stop-while-paused; and race safety.
-
-#### Acceptance criteria
-
-- A paused job performs no new remote operations.
-- In-flight files are not left at final paths partially written.
-- Pause/resume cannot deadlock shutdown.
+| Key | Issue | Size | Depends on | Summary |
+| --- | --- | --- | --- | --- |
+| 6.1 | [#38](https://github.com/r1chjames/sftp-sync/issues/38) Support human-readable job names across config, registry, API, CLI, and menu bar | S | — | Optional `name` field exposed in API, CLI, and `sftpsyncbar`. |
+| 6.2 | [#39](https://github.com/r1chjames/sftp-sync/issues/39) Add structured logging (`log/slog`) and `sftpsync logs` command | M | #31 | Structured text/JSON logs with job context and `sftpsync logs [<id>] [-f]`. |
+| 6.3 | [#40](https://github.com/r1chjames/sftp-sync/issues/40) Support secrets safely: env expansion, `password_file`, OS keychain, and key passphrases | M | — | `${ENV_VAR}`, `password_file`, Keychain/Secret Service helpers, encrypted SSH keys, plaintext warning. |
+| 6.4 | [#41](https://github.com/r1chjames/sftp-sync/issues/41) Improve SSH ergonomics: `~/.ssh/config` aliases, host-key trust helper, and agent conn leak fix | M | — | Parse `~/.ssh/config`, close `ssh-agent` dial conn, actionable unknown-host-key errors. |
+| 6.5 | [#42](https://github.com/r1chjames/sftp-sync/issues/42) Add `sftpsync validate` and `sftpsync test` (connection + dry-run scan) | M | #41 | Offline validation, SFTP connectivity/writability check, dry-run counts & sample paths, `--json`. |
+| 6.6 | [#43](https://github.com/r1chjames/sftp-sync/issues/43) Add interactive `sftpsync init` setup wizard | M | #38, #40, #42 | Guided CLI setup with connection test, `0600` config write, and optional daemon add. |
+| 6.7 | [#44](https://github.com/r1chjames/sftp-sync/issues/44) Allow in-place job config reload/update without losing job ID or manifest | M | #38 | `POST /jobs/{id}/reload`, optional `PUT /jobs/{id}/config`, and `sftpsync reload <id>`. |
+| 6.8 | [#45](https://github.com/r1chjames/sftp-sync/issues/45) Add `sftpsync doctor` and `--json` output for scripting | S | #32, #39 | One-command diagnostics and machine-readable `--json` output. |
 
 ---
 
-### Issue 6 — Expose sync, pause, and resume through daemon HTTP and API client
+## Milestone 7 — Core photo & sync workflows
 
-**Suggested labels:** `enhancement`, `daemon`, `api`
+Goal: Complete photography-focused sync enhancements and persist visible sync
+history.
 
-**Depends on:** Issues 4–5
-
-#### Goal
-
-Make per-job controls available to all clients.
-
-#### Scope
-
-Add endpoints:
-
-```text
-POST /jobs/{id}/sync
-POST /jobs/{id}/pause
-POST /jobs/{id}/resume
-```
-
-Add corresponding methods to `internal/apiclient.Client`.
-
-#### Behavior
-
-- Return `202 Accepted` for a newly accepted asynchronous action.
-- Return `404 Not Found` for an unknown job.
-- Repeated pause/resume calls remain successful and idempotent.
-- Validate response status codes in every API client method, including existing
-  methods that currently treat some non-2xx responses as success.
-- Keep the Unix socket as the trust boundary; do not add TCP listening.
-
-#### Tests
-
-Add handler and API client tests for success, unknown jobs, repeated actions,
-and daemon errors.
-
-#### Acceptance criteria
-
-- Each endpoint controls only the selected job.
-- HTTP failures are returned to callers with useful context.
-- Existing add/list/get/remove/shutdown behavior remains compatible.
+| Key | Issue | Size | Depends on | Summary |
+| --- | --- | --- | --- | --- |
+| 7.1 | [#46](https://github.com/r1chjames/sftp-sync/issues/46) Finish and land Live Photo and RAW+JPEG grouping | M | — | Complete dir+stem grouping (local WIP exists), tests, and optional config flag decision. |
+| 7.2 | [#47](https://github.com/r1chjames/sftp-sync/issues/47) Add include/exclude glob rules with clear precedence | M | — | Normalized remote-relative `include`/`exclude` globs with precedence tests. |
+| 7.3 | [#48](https://github.com/r1chjames/sftp-sync/issues/48) Broaden capture-date metadata extraction (RAW, HEIC, video) | M | — | Extend beyond `goexif` for HEIC, CR3/DNG/ARW/NEF, and MOV/MP4 dates. |
+| 7.4 | [#49](https://github.com/r1chjames/sftp-sync/issues/49) Add optional date-range filter for initial import | S | #42, #48 | Inclusive `since`/`until` bounds with dry-run counts. |
+| 7.5 | [#50](https://github.com/r1chjames/sftp-sync/issues/50) Add per-job bandwidth limit and quiet-hours / schedule window | M | — | Token-bucket rate limit and timezone-aware quiet hours. |
+| 7.6 | [#51](https://github.com/r1chjames/sftp-sync/issues/51) Persist recent sync history and per-file activity log | M | #39 | Bounded JSONL history, `GET /jobs/{id}/history`, and `sftpsync history [<id>]`. |
+| 7.7 | [#52](https://github.com/r1chjames/sftp-sync/issues/52) Add desktop completion and failure notifications | S | #51 | Coalesced batch summaries on macOS (and optional `notify-send` on Linux). |
 
 ---
 
-### Issue 7 — Persist paused state in the job registry
+## Milestone 8 — Local Web UI & menu-bar polish
 
-**Suggested labels:** `enhancement`, `daemon`, `persistence`
+Goal: Ship an embedded local Web UI (`sftpsync ui`) alongside a polished
+`sftpsyncbar` tray app on macOS and Linux.
 
-**Depends on:** Issues 5–6
-
-#### Goal
-
-Ensure a deliberately paused job stays paused after daemon or machine restart.
-
-#### Scope
-
-Add a `paused` boolean to `registryEntry`. Update registry save/load and job
-response state. Keep backward compatibility: absent `paused` means false.
-
-On restore, create and start the syncer without allowing an initial scan for a
-paused job. Avoid a start-then-pause race.
-
-#### Failure behavior
-
-If changing runtime state succeeds but saving the registry fails, return an
-error and restore the previous runtime state when practical. Do not silently
-claim the state was persisted.
-
-#### Tests
-
-- Load an old registry without `paused`.
-- Round-trip paused and active jobs.
-- Restore a paused job and prove no cycle starts.
-- Exercise registry write failure if a filesystem seam is available.
-
-#### Acceptance criteria
-
-- Paused state survives daemon restart.
-- Existing registry files continue to load.
-- Restored paused jobs make no SFTP connection until resumed.
+| Key | Issue | Size | Depends on | Summary |
+| --- | --- | --- | --- | --- |
+| 8.1 | [#53](https://github.com/r1chjames/sftp-sync/issues/53) Design and prototype the `sftpsync` local Web UI information architecture | S | — | Wireframes, user flows, API contract checklist, and lightweight `go:embed` frontend choice. |
+| 8.2 | [#54](https://github.com/r1chjames/sftp-sync/issues/54) Serve an embedded local Web UI (`sftpsync ui` with loopback + token auth) | M | #38, #45, #51, #53 | Strict `127.0.0.1` listener, per-session token/CSRF protection, embedded assets. |
+| 8.3 | [#55](https://github.com/r1chjames/sftp-sync/issues/55) Build Web UI: Job Dashboard and Live Progress view | M | #54 | Live job cards, progress/throughput/ETA, controls, error banners, light/dark theme. |
+| 8.4 | [#56](https://github.com/r1chjames/sftp-sync/issues/56) Build Web UI: Guided Add/Edit Job Wizard with live test and dry-run | L | #42, #44, #54 | Full visual creation/edit flow with live preview and reload without manifest loss. |
+| 8.5 | [#57](https://github.com/r1chjames/sftp-sync/issues/57) Build Web UI: Activity History, Log Viewer, and System Diagnostics | M | #39, #45, #51, #54 | Searchable transfer history, live-tail logs, and visual `doctor` checklist. |
+| 8.6 | [#58](https://github.com/r1chjames/sftp-sync/issues/58) Polish `sftpsyncbar` macOS menu-bar app | M | #32, #38, #54 | Job names, lift/paginate 10-job cap, Open Dashboard, Launch at Login, update badge. |
+| 8.7 | [#59](https://github.com/r1chjames/sftp-sync/issues/59) Add Linux desktop tray companion | M | #54 | Reuse `internal/menubar` for Linux tray icon + Open Dashboard. |
 
 ---
 
-### Issue 8 — Add sync, pause, and resume commands to the CLI
+## Milestone 9 — Landing page, docs & launch readiness
 
-**Suggested labels:** `enhancement`, `cli`
+Goal: GitHub Pages product site, user guides, visual assets, and `v0.2.0` launch
+readiness.
 
-**Depends on:** Issue 6
-
-#### Goal
-
-Offer all per-job controls without requiring the macOS app.
-
-#### Scope
-
-Add:
-
-```text
-sftpsync sync <id>
-sftpsync pause <id>
-sftpsync resume <id>
-```
-
-Update usage text and job detail output. Show phase, file progress, byte
-progress, paused state, last successful sync, and errors. Use a small formatter
-for human-readable byte values rather than adding a CLI framework.
-
-#### Tests
-
-Extract argument dispatch or output formatting enough to unit-test command
-validation and status formatting without calling `os.Exit`.
-
-#### Acceptance criteria
-
-- Each command reports the accepted action and job ID.
-- Missing IDs and unknown jobs return non-zero with actionable text.
-- Status output remains readable when no batch has run yet.
-
-## Milestone 3: Live macOS menu-bar experience
-
-### Issue 9 — Render current job state and progress in the menu
-
-**Suggested labels:** `enhancement`, `macos`, `ui`
-
-**Depends on:** Issues 1–3
-
-#### Goal
-
-Make the menu useful as an up-to-date status view.
-
-#### Scope
-
-Extend each `jobSlot` in `cmd/sftpsyncbar/menu.go` to display:
-
-- Current phase.
-- File progress, for example `18 of 64`.
-- Byte percentage when total bytes are known.
-- Current filename while downloading.
-- Last successful sync.
-- Full latest error text in a dedicated row.
-
-Replace the fixed 30-second refresh policy with adaptive polling:
-
-- Every 1–2 seconds while any job is scanning or downloading.
-- Every 30 seconds while all jobs are idle or paused.
-- Immediate refresh after a user action.
-
-Rename `Refresh Now` to `Refresh Status` because it does not start a sync.
-
-#### Constraints
-
-`getlantern/systray` does not provide a native progress-bar control. Render
-progress as text and, if supported reliably, an aggregate percentage in the
-menu-bar title. Do not introduce a second macOS UI framework in this issue.
-
-#### Tests
-
-Extract pure functions for status text, percentages, and refresh interval.
-Test zero totals, active progress, completion, pause, and error rendering.
-
-#### Acceptance criteria
-
-- Opening the menu during a transfer shows status no more than two seconds old.
-- Idle polling remains low-frequency.
-- No division-by-zero or percentage above 100 is displayed.
+| Key | Issue | Size | Depends on | Summary |
+| --- | --- | --- | --- | --- |
+| 9.1 | [#60](https://github.com/r1chjames/sftp-sync/issues/60) Define product positioning, copy, and visual identity | S | — | Messaging, personas, SVG logo/icon refresh, palette, and Open Graph image. |
+| 9.2 | [#61](https://github.com/r1chjames/sftp-sync/issues/61) Build static product landing page on GitHub Pages | M | #55, #60 | Fast static site deployed via GitHub Actions to `r1chjames.github.io/sftp-sync`. |
+| 9.3 | [#62](https://github.com/r1chjames/sftp-sync/issues/62) Write end-to-end User Guides and Troubleshooting docs | M | #35, #43, #56 | Quickstart, NAS/phone/Pi recipes, SSH, photo sorting, backups, FAQ. |
+| 9.4 | [#63](https://github.com/r1chjames/sftp-sync/issues/63) Add visual assets: UI screenshots, CLI demo GIF, and architecture diagram | S | #55, #58 | Dashboard/tray screenshots, `sftpsync init` GIF, and architecture SVG. |
+| 9.5 | [#64](https://github.com/r1chjames/sftp-sync/issues/64) Overhaul `README.md` and add repo community files for `v0.2.0` launch | S | #35, #61, #63 | Badges, hero screenshot, site link, `SECURITY.md`, `CONTRIBUTING.md`, templates. |
 
 ---
 
-### Issue 10 — Add per-job controls to the menu-bar app
+## Future / explicitly gated (not yet filed as issues)
 
-**Suggested labels:** `enhancement`, `macos`, `ui`
+Keep out of active milestones until Milestone 4's safety guarantees have soaked
+in real usage and Milestones 6–8 ship:
 
-**Depends on:** Issues 6 and 9
-
-#### Goal
-
-Control a selected job directly from its menu section.
-
-#### Scope
-
-Add per-slot actions:
-
-- `Pause` when active.
-- `Resume` when paused.
-- `Sync Now`.
-- Keep `Remove Job` separate and clearly destructive.
-
-Update the event loop and API calls. Disable controls while their request is in
-flight, then refresh immediately. If a request fails, show the failure in that
-job's menu section instead of only writing a log line.
-
-Remove the repetitive ten-case select if a clearer event-dispatch pattern can
-be introduced without changing UI behavior. If the ten-job slot limit remains,
-show `N additional jobs not shown`; silently hiding jobs is not acceptable.
-
-#### Acceptance criteria
-
-- Controls always target the job currently displayed in their slot.
-- Rapid refresh/reordering cannot make a click act on a different job.
-- Failed actions are visible to the user.
-- Pause/resume state updates promptly.
+1. **Optional remote-deletion mirroring (safe-guarded)** — requires zero walk
+   failures, explicit per-job opt-in, dry-run preview, move-to-trash/quarantine
+   directory rather than hard delete, and a max-deletion circuit breaker.
+2. **Post-sync shell hooks / webhooks** — trigger scripts or services (e.g.
+   Immich / PhotoPrism rescan) after a batch finishes or fails.
+3. **Multiple destinations / backup targets** — fan out one remote source to
+   multiple local drives/directories.
+4. **Bidirectional / upload sync evaluation** — explicitly decide whether
+   `sftpsync` stays pull-only (recommended default) or scopes upload support.
+5. **Windows support** — revisit after macOS + Linux install, Web UI, and
+   tray experiences are complete.
 
 ---
-
-### Issue 11 — Add menu-bar activity/error indicators and local actions
-
-**Suggested labels:** `enhancement`, `macos`, `ui`
-
-**Depends on:** Issue 9
-
-#### Goal
-
-Communicate important state without requiring users to inspect daemon logs
-manually.
-
-#### Scope
-
-- Set an active, idle, paused, or error menu-bar title/icon state.
-- Add `Reveal Destination in Finder` per job.
-- Add `Open Daemon Log` and `Copy Error` actions.
-- Show add-job and daemon-start failures in the menu.
-- Keep the app a menu-bar-only application.
-
-A config-derived destination path must be supplied safely by the daemon/API or
-loaded through a dedicated read-only response field. Do not parse arbitrary YAML
-inside a shell command. Launch Finder with `exec.Command("open", path)` and pass
-the path as an argument, not through a shell.
-
-#### Acceptance criteria
-
-- Errors are visible from the menu and copyable.
-- Reveal Destination opens the configured local directory safely.
-- No user-controlled path is interpolated into a shell command.
-
-## Milestone 4: Photo-library safety
-
-### Issue 12 — Prevent filename collisions in EXIF-organized folders
-
-**Suggested labels:** `bug`, `data-safety`, `syncer`
-
-**Depends on:** Milestone 1
-
-#### Goal
-
-Prevent two remote photos with the same basename and capture-date folder from
-silently replacing one another.
-
-#### Scope
-
-Add a validated config option:
-
-```yaml
-sync:
-  collision_policy: rename # error | skip | rename
-```
-
-Default to `rename` for new/unspecified configs. Before final rename:
-
-- `error`: fail the file if a different destination already exists.
-- `skip`: leave the existing file and record a clear skipped result.
-- `rename`: choose a deterministic suffix such as `IMG_0001-2.JPG`.
-
-The manifest must record the chosen local destination for each remote path so a
-later update replaces the same mapped file rather than choosing another suffix.
-This requires a backward-compatible manifest schema addition.
-
-Do not use check-then-rename without accounting for concurrent workers choosing
-the same destination. Destination reservation must be concurrency-safe.
-
-#### Tests
-
-Cover same basename/same date, concurrent conflicts, repeated sync, updates to a
-previously renamed file, each policy, and old manifests without local paths.
-
-#### Acceptance criteria
-
-- No policy silently overwrites an unrelated local photo.
-- Repeated syncs use stable destination names.
-- Old manifests continue to load.
-
----
-
-### Issue 13 — Preserve per-file failures and retry transient downloads
-
-**Suggested labels:** `reliability`, `syncer`
-
-**Depends on:** Issues 1–2
-
-#### Goal
-
-Make partial failures visible and recover automatically from short network
-interruptions.
-
-#### Scope
-
-- Make `downloadAll` return a structured batch result.
-- Keep failed paths out of the success manifest.
-- Preserve an aggregate error summary in job status.
-- Retry transient open/copy/network failures with bounded exponential backoff
-  and jitter.
-- Add config for maximum attempts with a conservative default such as 3.
-- Do not retry deterministic local failures such as invalid destination paths or
-  permission denial unless they are classified as transient.
-- Close the SFTP connection after transport failures so the next attempt can
-  reconnect.
-
-Keep detailed file errors in logs while bounding the status/API error string so
-very large failed batches cannot create unbounded responses.
-
-#### Tests
-
-Use scripted fakes to cover fail-then-succeed, exhausted retries,
-non-retryable errors, cancellation during backoff, manifest updates, and batch
-status.
-
-#### Acceptance criteria
-
-- A partially failed batch reports `error`, a failed count, and useful context.
-- Successful files are not downloaded again.
-- Failed files are retried on a later cycle.
-- Shutdown interrupts retry waits promptly.
-
----
-
-### Issue 14 — Verify existing files before adopting them into the manifest
-
-**Suggested labels:** `data-safety`, `syncer`, `state`
-
-**Depends on:** Issue 12
-
-#### Goal
-
-Avoid treating a wrong, empty, or truncated local file as a successfully synced
-photo merely because its path exists.
-
-#### Scope
-
-When a remote file is absent from the manifest but its expected local path
-exists:
-
-- Adopt it only when its size matches the remote size.
-- If sizes differ, apply the configured collision policy or download safely;
-  never mark it synced without verification.
-- Add an optional config mode for SHA-256 verification after download and during
-  adoption where the remote server supports reading the file.
-- Persist a local hash only when hash mode is enabled.
-
-Hashing should stream data and respect cancellation. Do not make remote hashing
-a requirement for the default mtime+size mode.
-
-#### Tests
-
-Cover matching size, mismatched size, zero-byte local file, hash match/mismatch,
-cancellation, and backward-compatible manifests.
-
-#### Acceptance criteria
-
-- Path existence alone never creates a manifest success entry.
-- Default verification does not add a second remote read.
-- Optional hash verification detects same-size corruption.
-
----
-
-### Issue 15 — Detect incomplete remote scans and clean stale staging files
-
-**Suggested labels:** `reliability`, `data-safety`, `sftp`
-
-**Depends on:** Issue 1
-
-#### Goal
-
-Distinguish a complete remote inventory from a partial walk and recover cleanly
-from interrupted transfers.
-
-#### Scope
-
-- Change `sftp.Client.Walk` to return or aggregate entry errors instead of
-  silently skipping every unreadable path.
-- Mark the cycle as failed/partial when any subtree cannot be read.
-- Include a bounded summary in status and detailed paths in logs.
-- On job startup, remove only stale files matching the app's staging-file
-  pattern inside that job's local destination.
-- Use a conservative age threshold so active temp files from another process are
-  not removed.
-- Report insufficient local disk space before starting a batch when available
-  on the platform; failure to query space should be non-fatal.
-
-This issue is a prerequisite for any future remote-deletion mirroring. A partial
-scan must never be considered evidence that a remote file was deleted.
-
-#### Tests
-
-Cover partial walk results, error aggregation limits, staging-file age and name
-checks, cancellation, and disk-space warning behavior.
-
-#### Acceptance criteria
-
-- Unreadable remote entries make the cycle visibly partial/failed.
-- Cleanup cannot delete normal photos or fresh staging files.
-- No deletion-sync feature treats a partial scan as authoritative.
-
-## Milestone 5: Photo workflow enhancements
-
-Create these only after the safety milestone is complete. Each should be scoped
-as a separate issue when scheduled:
-
-1. **Completion and failure notifications:** macOS notifications with imported,
-   skipped, and failed counts; coalesce notifications per batch.
-2. **Include/exclude glob rules:** apply normalized remote-relative paths and
-   test precedence between extensions, includes, and excludes.
-3. **Live Photo and RAW+JPEG grouping:** identify same-directory files sharing a
-   stem, keep grouped files in the same date destination, and display groups as
-   one logical item without changing manifest identity.
-4. **Date-range initial import:** optional inclusive capture/mtime bounds with a
-   dry-run count before downloading.
-5. **Bandwidth and schedule controls:** per-job byte-rate limit, quiet hours,
-   cancellation-safe waiting, and explicit timezone handling.
-
-Remote deletion, local deletion propagation, and two-way sync are intentionally
-out of scope until incomplete-scan detection, collision handling, and manifest
-verification are deployed and proven.
 
 ## Definition of done for every issue
 
-- Preserve atomic temp-file-to-final-file behavior.
+- Preserve atomic temp-file-to-final-file behavior and Unix-socket-only daemon
+  default.
 - Add focused unit/integration tests for changed behavior.
-- Run `gofmt` on changed Go files.
-- Run `go test ./...`, `go test -race ./...`, and `go vet ./...`.
+- Run `gofmt` on changed Go files, `go test ./...`, and `go vet ./...`
+  (`go test -race ./...` when cgo is available).
 - Update `README.md`, `config.yaml.example`, and CLI usage when user-visible
   behavior or configuration changes.
 - Maintain backward compatibility for registry, manifest, and JSON response
-  fields unless the issue explicitly documents a migration.
-- Do not add a web/CLI framework for functionality supported by the standard
-  library and current dependencies.
+  fields unless an issue explicitly documents a migration.
