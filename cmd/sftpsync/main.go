@@ -55,6 +55,7 @@ const usageText = `usage: sftpsync <command> [args]
 
 commands:
   add <config-file>   submit a new sync job
+  init                create a job config interactively and test it
   validate [--json] <config-file>
                       check a config file without contacting the daemon
   test [--json] <config-file>
@@ -115,6 +116,9 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 		}
 		fmt.Fprintf(stdout, "added job %s\n", job.ID)
 		return exitOK
+
+	case "init":
+		return runInit(args[1:], stdout, stderr, c)
 
 	case "validate":
 		return runValidate(args[1:], stdout, stderr)
