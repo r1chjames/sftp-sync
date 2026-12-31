@@ -45,15 +45,66 @@ const (
 	VerifySHA256 = "sha256"
 )
 
+// QuietHoursConfig is a daily window during which no new scan or download
+// may start. Start and End are 24-hour "HH:MM" in Timezone (IANA name,
+// defaulting to UTC). A window whose Start is after its End wraps past
+// midnight, and Start must differ from End.
+type QuietHoursConfig struct {
+	Start    string `yaml:"start"`    // "HH:MM" 24-hour
+	End      string `yaml:"end"`      // "HH:MM" 24-hour
+	Timezone string `yaml:"timezone"` // IANA name, e.g. "Europe/London"; defaults to UTC when empty
+}
+
+// Parse validates the quiet-hours window and returns its boundaries as
+// durations since local midnight, together with the configured location.
+func (q *QuietHoursConfig) Parse() (start, end time.Duration, loc *time.Location, err error) {
+	if q == nil {
+		return 0, 0, nil, fmt.Errorf("quiet_hours is nil")
+	}
+	start, err = parseClock(q.Start)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("sync.quiet_hours.start: %w", err)
+	}
+	end, err = parseClock(q.End)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("sync.quiet_hours.end: %w", err)
+	}
+	if start == end {
+		return 0, 0, nil, fmt.Errorf("sync.quiet_hours: start and end must differ")
+	}
+	tz := q.Timezone
+	if tz == "" {
+		tz = "UTC"
+	}
+	loc, err = time.LoadLocation(tz)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("sync.quiet_hours.timezone: %w", err)
+	}
+	return start, end, loc, nil
+}
+
+func parseClock(value string) (time.Duration, error) {
+	if len(value) != 5 {
+		return 0, fmt.Errorf("%q must be HH:MM", value)
+	}
+	t, err := time.Parse("15:04", value)
+	if err != nil {
+		return 0, fmt.Errorf("%q must be HH:MM between 00:00 and 23:59", value)
+	}
+	return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute, nil
+}
+
 type SyncConfig struct {
-	Interval        time.Duration `yaml:"interval"`
-	Workers         int           `yaml:"workers"`
-	Extensions      []string      `yaml:"extensions"`
-	FolderStructure string        `yaml:"folder_structure"` // "none", "year", "year_month", or "year_month_day"
-	CollisionPolicy string        `yaml:"collision_policy"` // "error", "skip", or "rename"
-	MaxAttempts     int           `yaml:"max_attempts"`     // per-file transfer attempts, including the first
-	Verify          string        `yaml:"verify"`           // "size" or "sha256"
-	GroupSidecars   *bool         `yaml:"group_sidecars"`   // nil defaults to true
+	Interval        time.Duration     `yaml:"interval"`
+	Workers         int               `yaml:"workers"`
+	Extensions      []string          `yaml:"extensions"`
+	FolderStructure string            `yaml:"folder_structure"`  // "none", "year", "year_month", or "year_month_day"
+	CollisionPolicy string            `yaml:"collision_policy"`  // "error", "skip", or "rename"
+	MaxAttempts     int               `yaml:"max_attempts"`      // per-file transfer attempts, including the first
+	Verify          string            `yaml:"verify"`            // "size" or "sha256"
+	GroupSidecars   *bool             `yaml:"group_sidecars"`    // nil defaults to true
+	MaxBytesPerSec  int64             `yaml:"max_bytes_per_sec"` // 0 means unlimited; negative is rejected
+	QuietHours      *QuietHoursConfig `yaml:"quiet_hours"`
 }
 
 func (c SyncConfig) ShouldGroupSidecars() bool {
@@ -189,6 +240,17 @@ func (c *Config) validate() error {
 	if c.Sync.GroupSidecars == nil {
 		defaultGroupSidecars := true
 		c.Sync.GroupSidecars = &defaultGroupSidecars
+	}
+	if c.Sync.MaxBytesPerSec < 0 {
+		return fmt.Errorf("sync.max_bytes_per_sec must not be negative")
+	}
+	if c.Sync.QuietHours != nil {
+		if _, _, _, err := c.Sync.QuietHours.Parse(); err != nil {
+			return err
+		}
+		if c.Sync.QuietHours.Timezone == "" {
+			c.Sync.QuietHours.Timezone = "UTC"
+		}
 	}
 	return nil
 }

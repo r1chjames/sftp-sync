@@ -84,6 +84,18 @@ sync:
   # Set false to place every file independently.
   group_sidecars: true
 
+  # Optional bandwidth cap for this job in bytes per second, shared across all
+  # download workers. Omitted or 0 means unlimited.
+  # max_bytes_per_sec: 1048576
+
+  # Optional quiet-hours window during which no new scan or download starts.
+  # Times are 24-hour HH:MM in the IANA timezone (defaults to UTC), and a
+  # window whose start is later than its end wraps past midnight.
+  # quiet_hours:
+  #   start: "22:00"
+  #   end: "07:00"
+  #   timezone: "Europe/London"
+
 # Path for the state manifest (tracks what has been synced).
 # Defaults to ~/.local/share/sftpsync/manifest.json
 # state_path: ~/.local/share/sftpsync/manifest.json

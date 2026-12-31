@@ -558,3 +558,148 @@ func TestCheckFilePermissionsForSecretConfigs(t *testing.T) {
 		})
 	}
 }
+
+func TestValidate_MaxBytesPerSec(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   int64
+		wantErr bool
+	}{
+		{name: "zero is unlimited", value: 0},
+		{name: "positive is accepted", value: 1024 * 1024},
+		{name: "negative is rejected", value: -1, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.Sync.MaxBytesPerSec = tt.value
+			err := cfg.validate()
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected an error, got nil")
+				}
+				if !strings.Contains(err.Error(), "sync.max_bytes_per_sec") {
+					t.Fatalf("error = %v, want sync.max_bytes_per_sec", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidate_QuietHours(t *testing.T) {
+	tests := []struct {
+		name             string
+		quiet            *QuietHoursConfig
+		wantTimezone     string
+		wantErrSubstring string
+	}{
+		{
+			name:         "same day window",
+			quiet:        &QuietHoursConfig{Start: "09:00", End: "17:00", Timezone: "America/New_York"},
+			wantTimezone: "America/New_York",
+		},
+		{
+			name:         "overnight window",
+			quiet:        &QuietHoursConfig{Start: "22:00", End: "07:00", Timezone: "Europe/London"},
+			wantTimezone: "Europe/London",
+		},
+		{
+			name:         "empty timezone defaults to UTC",
+			quiet:        &QuietHoursConfig{Start: "00:00", End: "23:59"},
+			wantTimezone: "UTC",
+		},
+		{
+			name:             "invalid start format",
+			quiet:            &QuietHoursConfig{Start: "9:00", End: "17:00"},
+			wantErrSubstring: "sync.quiet_hours.start",
+		},
+		{
+			name:             "start hour out of range",
+			quiet:            &QuietHoursConfig{Start: "24:00", End: "17:00"},
+			wantErrSubstring: "sync.quiet_hours.start",
+		},
+		{
+			name:             "start minute out of range",
+			quiet:            &QuietHoursConfig{Start: "09:60", End: "17:00"},
+			wantErrSubstring: "sync.quiet_hours.start",
+		},
+		{
+			name:             "invalid end format",
+			quiet:            &QuietHoursConfig{Start: "09:00", End: "1700"},
+			wantErrSubstring: "sync.quiet_hours.end",
+		},
+		{
+			name:             "equal start and end is ambiguous",
+			quiet:            &QuietHoursConfig{Start: "12:00", End: "12:00"},
+			wantErrSubstring: "must differ",
+		},
+		{
+			name:             "invalid timezone",
+			quiet:            &QuietHoursConfig{Start: "09:00", End: "17:00", Timezone: "Mars/Olympus"},
+			wantErrSubstring: "sync.quiet_hours.timezone",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.Sync.QuietHours = tt.quiet
+			err := cfg.validate()
+
+			if tt.wantErrSubstring != "" {
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tt.wantErrSubstring)
+				}
+				if !strings.Contains(err.Error(), tt.wantErrSubstring) {
+					t.Fatalf("expected error containing %q, got %v", tt.wantErrSubstring, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.Sync.QuietHours.Timezone != tt.wantTimezone {
+				t.Fatalf("timezone = %q, want %q", cfg.Sync.QuietHours.Timezone, tt.wantTimezone)
+			}
+		})
+	}
+}
+
+func TestLoadBandwidthAndQuietHours(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	contents := `sftp:
+  host: example.com
+  user: test
+  remote_path: /photos
+local_path: /tmp/sync
+sync:
+  interval: 60s
+  max_bytes_per_sec: 524288
+  quiet_hours:
+    start: "22:00"
+    end: "07:00"
+    timezone: "Europe/London"
+`
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Sync.MaxBytesPerSec != 524288 {
+		t.Fatalf("max_bytes_per_sec = %d, want 524288", cfg.Sync.MaxBytesPerSec)
+	}
+	if cfg.Sync.QuietHours == nil {
+		t.Fatal("quiet_hours = nil, want parsed window")
+	}
+	if cfg.Sync.QuietHours.Start != "22:00" || cfg.Sync.QuietHours.End != "07:00" || cfg.Sync.QuietHours.Timezone != "Europe/London" {
+		t.Fatalf("quiet_hours = %+v, want 22:00-07:00 Europe/London", cfg.Sync.QuietHours)
+	}
+}
