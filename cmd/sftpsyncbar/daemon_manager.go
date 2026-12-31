@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/r1chjames/sftp-sync/internal/apiclient"
-	"github.com/r1chjames/sftp-sync/internal/config"
+	"github.com/r1chjames/sftp-sync/internal/logfile"
 )
 
 // DaemonManager finds, starts, and stops the sftpsyncd process.
@@ -36,11 +36,7 @@ func (m *DaemonManager) EnsureRunning() error {
 		return fmt.Errorf("sftpsyncd not found: %w", err)
 	}
 
-	logPath := daemonLogPath()
-	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
-		return fmt.Errorf("mkdir log dir: %w", err)
-	}
-	logFile, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	logFile, err := logfile.Open(daemonLogPath(), logfile.DefaultMaxBytes)
 	if err != nil {
 		return fmt.Errorf("open log file: %w", err)
 	}
@@ -91,7 +87,7 @@ func (m *DaemonManager) Shutdown() {
 // daemonLogPath is where the daemon's output is captured when this app starts
 // it. The Open Daemon Log action reads the same path.
 func daemonLogPath() string {
-	return config.ExpandHome("~/.local/share/sftpsync/sftpsyncd.log")
+	return logfile.DefaultPath()
 }
 
 func findDaemonBinary() (string, error) {
