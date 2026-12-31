@@ -31,6 +31,7 @@ type DryRunResult struct {
 	Connected           bool         `json:"connected"`
 	RemoteFiles         int          `json:"remote_files"`
 	EligibleFiles       int          `json:"eligible_files"`
+	ExcludedFiles       int          `json:"excluded_files"`
 	EligibleBytes       int64        `json:"eligible_bytes"`
 	Sample              []DryRunFile `json:"sample"`
 	DestinationPath     string       `json:"destination_path"`
@@ -93,6 +94,7 @@ func (d *DryRunner) DryRun(ctx context.Context, cfg *config.Config) DryRunResult
 	for _, f := range walk.Files {
 		result.RemoteFiles++
 		if !s.matchesFilter(f.Path) {
+			result.ExcludedFiles++
 			continue
 		}
 		result.EligibleFiles++

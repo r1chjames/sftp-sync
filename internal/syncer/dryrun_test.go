@@ -89,6 +89,12 @@ func TestDryRunFiltersFilesAndCapsSample(t *testing.T) {
 	if result.EligibleFiles != 13 {
 		t.Errorf("EligibleFiles = %d, want 13", result.EligibleFiles)
 	}
+	if result.ExcludedFiles != 2 {
+		t.Errorf("ExcludedFiles = %d, want 2", result.ExcludedFiles)
+	}
+	if result.RemoteFiles != result.EligibleFiles+result.ExcludedFiles {
+		t.Errorf("RemoteFiles = %d, want EligibleFiles + ExcludedFiles = %d", result.RemoteFiles, result.EligibleFiles+result.ExcludedFiles)
+	}
 	if result.EligibleBytes != 785 {
 		t.Errorf("EligibleBytes = %d, want 785", result.EligibleBytes)
 	}
@@ -100,6 +106,48 @@ func TestDryRunFiltersFilesAndCapsSample(t *testing.T) {
 	}
 	if got, want := result.Sample[0].Size, int64(10); got != want {
 		t.Errorf("Sample[0].Size = %d, want %d", got, want)
+	}
+}
+
+func TestDryRunCountsExcludedGlobMatches(t *testing.T) {
+	walk := sftpclient.WalkResult{Files: []sftpclient.RemoteFile{
+		{Path: "/photos/@eaDir/thumb.jpg", Size: 100},
+		{Path: "/photos/2025/keep.jpg", Size: 50},
+		{Path: "/photos/2025/notes.txt", Size: 25},
+	}}
+	cfg := dryRunConfig(t.TempDir())
+	cfg.SFTP.RemotePath = "/photos"
+	cfg.Sync = config.SyncConfig{
+		Include:    []string{"**"},
+		Exclude:    []string{"@eaDir/**"},
+		Extensions: []string{".jpg"},
+	}
+
+	result := newFakeDryRunner(&fake{walkResult: walk}).DryRun(context.Background(), cfg)
+
+	if !result.OK() {
+		t.Fatalf("DryRun() error = %q, want success", result.Error)
+	}
+	if result.RemoteFiles != 3 {
+		t.Errorf("RemoteFiles = %d, want 3", result.RemoteFiles)
+	}
+	if result.EligibleFiles != 1 {
+		t.Errorf("EligibleFiles = %d, want 1", result.EligibleFiles)
+	}
+	if result.ExcludedFiles != 2 {
+		t.Errorf("ExcludedFiles = %d, want 2", result.ExcludedFiles)
+	}
+	if result.EligibleBytes != 50 {
+		t.Errorf("EligibleBytes = %d, want 50", result.EligibleBytes)
+	}
+	if result.RemoteFiles != result.EligibleFiles+result.ExcludedFiles {
+		t.Errorf("RemoteFiles = %d, want EligibleFiles + ExcludedFiles = %d", result.RemoteFiles, result.EligibleFiles+result.ExcludedFiles)
+	}
+	if len(result.Sample) != 1 {
+		t.Fatalf("len(Sample) = %d, want 1", len(result.Sample))
+	}
+	if got, want := result.Sample[0].Path, "/photos/2025/keep.jpg"; got != want {
+		t.Errorf("Sample[0].Path = %q, want %q", got, want)
 	}
 }
 

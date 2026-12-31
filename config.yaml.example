@@ -39,6 +39,14 @@ sync:
     - .raw
     - .heic
     - .tiff
+  # Optional include/exclude glob rules matched against remote-relative paths.
+  # Exclude always wins over include, and include wins over extensions.
+  # include:
+  #   - "2025/**"
+  # exclude:
+  #   - "@eaDir/**"
+  #   - "**/thumbnails/**"
+  #   - "._*"
 
   # How to organise synced photos into local folders.
   # - "none":            preserve the remote directory structure (default)

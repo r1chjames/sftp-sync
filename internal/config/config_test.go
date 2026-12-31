@@ -703,3 +703,67 @@ sync:
 		t.Fatalf("quiet_hours = %+v, want 22:00-07:00 Europe/London", cfg.Sync.QuietHours)
 	}
 }
+
+func TestLoadIncludeExclude(t *testing.T) {
+	contents := `sftp:
+  host: example.com
+  user: test
+  remote_path: /photos
+local_path: /tmp/sync
+sync:
+  include:
+    - "2025/**"
+  exclude:
+    - "@eaDir/**"
+    - "**/thumbnails/**"
+`
+	path := writeSecretTestConfig(t, contents, 0600)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantInclude := []string{"2025/**"}
+	if len(cfg.Sync.Include) != len(wantInclude) {
+		t.Fatalf("include = %v, want %v", cfg.Sync.Include, wantInclude)
+	}
+	for i, want := range wantInclude {
+		if cfg.Sync.Include[i] != want {
+			t.Fatalf("include[%d] = %q, want %q", i, cfg.Sync.Include[i], want)
+		}
+	}
+	wantExclude := []string{"@eaDir/**", "**/thumbnails/**"}
+	if len(cfg.Sync.Exclude) != len(wantExclude) {
+		t.Fatalf("exclude = %v, want %v", cfg.Sync.Exclude, wantExclude)
+	}
+	for i, want := range wantExclude {
+		if cfg.Sync.Exclude[i] != want {
+			t.Fatalf("exclude[%d] = %q, want %q", i, cfg.Sync.Exclude[i], want)
+		}
+	}
+}
+
+func TestLoadRejectsInvalidGlobPatterns(t *testing.T) {
+	tests := []struct {
+		name          string
+		field         string
+		pattern       string
+		wantSubstring string
+	}{
+		{name: "invalid include", field: "include", pattern: "[unclosed", wantSubstring: "sync.include"},
+		{name: "invalid exclude", field: "exclude", pattern: "**/[", wantSubstring: "sync.exclude"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			contents := "sftp:\n  host: example.com\n  user: test\n  remote_path: /photos\nlocal_path: /tmp/sync\nsync:\n  " + tt.field + ":\n    - \"" + tt.pattern + "\"\n"
+			path := writeSecretTestConfig(t, contents, 0600)
+			_, err := Load(path)
+			if err == nil {
+				t.Fatal("Load succeeded with an invalid glob pattern")
+			}
+			if !strings.Contains(err.Error(), tt.wantSubstring) {
+				t.Fatalf("error = %q, want substring %q", err, tt.wantSubstring)
+			}
+		})
+	}
+}

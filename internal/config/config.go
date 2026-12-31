@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -98,6 +99,8 @@ type SyncConfig struct {
 	Interval        time.Duration     `yaml:"interval"`
 	Workers         int               `yaml:"workers"`
 	Extensions      []string          `yaml:"extensions"`
+	Include         []string          `yaml:"include"`
+	Exclude         []string          `yaml:"exclude"`
 	FolderStructure string            `yaml:"folder_structure"`  // "none", "year", "year_month", or "year_month_day"
 	CollisionPolicy string            `yaml:"collision_policy"`  // "error", "skip", or "rename"
 	MaxAttempts     int               `yaml:"max_attempts"`      // per-file transfer attempts, including the first
@@ -252,6 +255,16 @@ func (c *Config) validate() error {
 			c.Sync.QuietHours.Timezone = "UTC"
 		}
 	}
+	for i, pattern := range c.Sync.Include {
+		if _, err := compileGlob(pattern); err != nil {
+			return fmt.Errorf("sync.include[%d] %q: %w", i, pattern, err)
+		}
+	}
+	for i, pattern := range c.Sync.Exclude {
+		if _, err := compileGlob(pattern); err != nil {
+			return fmt.Errorf("sync.exclude[%d] %q: %w", i, pattern, err)
+		}
+	}
 	return nil
 }
 
@@ -286,4 +299,49 @@ func ExpandHome(path string) string {
 		return path
 	}
 	return home + path[1:]
+}
+
+// MatchesPath reports whether remotePath passes the sync filters: exclude wins
+// over include, which wins over the extension allowlist.
+func (c *Config) MatchesPath(remotePath string) bool {
+	rel := c.relativeRemotePath(remotePath)
+	excludes, err := compileGlobs(c.Sync.Exclude)
+	if err != nil {
+		return false
+	}
+	if len(excludes) > 0 && matchesAnyGlob(excludes, rel) {
+		return false
+	}
+	includes, err := compileGlobs(c.Sync.Include)
+	if err != nil {
+		return false
+	}
+	if len(includes) > 0 && !matchesAnyGlob(includes, rel) {
+		return false
+	}
+	if len(c.Sync.Extensions) > 0 {
+		ext := strings.ToLower(path.Ext(rel))
+		for _, allowed := range c.Sync.Extensions {
+			if strings.ToLower(allowed) == ext {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func (c *Config) relativeRemotePath(remotePath string) string {
+	rel := normalizeGlobPath(remotePath)
+	root := strings.TrimSuffix(normalizeGlobPath(c.SFTP.RemotePath), "/")
+	if root == "" {
+		return rel
+	}
+	if rel == root {
+		return ""
+	}
+	if strings.HasPrefix(rel, root+"/") {
+		return strings.TrimPrefix(rel, root+"/")
+	}
+	return rel
 }
