@@ -9,6 +9,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # The pure-Go build skips the cgo tray package; linux-tray compiles it
+      # with the GTK/AppIndicator headers installed.
+      CGO_ENABLED: 0
     steps:
       - uses: actions/checkout@v4
 
@@ -44,3 +48,27 @@ jobs:
 
       - name: Test menubar logic
         run: go test ./internal/menubar/
+
+  linux-tray:
+    # sftpsynctray binds to the GTK/AppIndicator tray through cgo, so the runner
+    # needs the GTK and Ayatana AppIndicator development headers.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install tray build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
+
+      - name: Build sftpsynctray
+        env:
+          CGO_ENABLED: 1
+        run: go build ./cmd/sftpsynctray
+
+      - name: Vet sftpsynctray
+        env:
+          CGO_ENABLED: 1
+        run: go vet ./cmd/sftpsynctray ./internal/menubar/
