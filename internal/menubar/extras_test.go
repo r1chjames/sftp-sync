@@ -275,6 +275,9 @@ func TestJobWizardURL(t *testing.T) {
 	if got := JobWizardURL("http://127.0.0.1:1234"); got != "http://127.0.0.1:1234/#/jobs/new" {
 		t.Fatalf("URL = %q", got)
 	}
+	if got := JobWizardURL("http://127.0.0.1:4321/#token=secret"); got != "http://127.0.0.1:4321/#token=secret" {
+		t.Fatalf("token URL = %q, want the fragment preserved unchanged", got)
+	}
 	if got := JobWizardURL("  "); got != "" {
 		t.Fatalf("blank URL = %q, want empty", got)
 	}

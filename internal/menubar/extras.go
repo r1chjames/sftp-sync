@@ -265,12 +265,18 @@ func LaunchAtLoginEnabled(plistPath string) bool {
 }
 
 // JobWizardURL builds the dashboard URL that opens the new-job wizard directly.
+// A base URL that already carries a fragment (such as the #token= bootstrap
+// token printed by `sftpsync ui`) is returned unchanged so the token is not
+// corrupted; deep-linking is handled by the dashboard instead.
 func JobWizardURL(base string) string {
-	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	b := strings.TrimSpace(base)
 	if b == "" {
 		return ""
 	}
-	return b + "/#/jobs/new"
+	if strings.Contains(b, "#") {
+		return b
+	}
+	return strings.TrimRight(b, "/") + "/#/jobs/new"
 }
 
 // VersionLabel is the disabled footer row text, empty for dev builds.
