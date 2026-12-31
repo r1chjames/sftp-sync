@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>sftpsync</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/logo-mark.svg">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="sftpsync">
+      <a class="brand" href="#/" aria-label="sftpsync dashboard">
+        <img class="brand-mark" src="/assets/logo-mark.svg" alt="" width="32" height="32">
+        <span class="brand-name">sftpsync</span>
+      </a>
+      <nav class="nav" aria-label="Views">
+        <a class="nav-link" href="#/" data-nav="dashboard">Dashboard</a>
+        <a class="nav-link" href="#/jobs/new" data-nav="add-job">Add Job</a>
+        <a class="nav-link" href="#/activity" data-nav="activity">Activity / History</a>
+        <a class="nav-link" href="#/logs" data-nav="logs">Logs</a>
+        <a class="nav-link" href="#/diagnostics" data-nav="diagnostics">Diagnostics</a>
+      </nav>
+      <div class="sidebar-footer">
+        <span id="daemon-status" class="status-line" aria-live="polite">Connecting…</span>
+        <span class="version-line">local Web UI</span>
+      </div>
+    </aside>
+
+    <div class="content-wrap">
+      <header class="topbar">
+        <button id="menu-button" class="menu-button" type="button"
+                aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar">
+          Menu
+        </button>
+        <h1 id="page-title" class="page-title" tabindex="-1">Dashboard</h1>
+      </header>
+      <div id="banner-region" class="banner-region" aria-live="polite"></div>
+      <main id="main" class="main" tabindex="-1"></main>
+    </div>
+  </div>
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <noscript>
+    <p class="noscript">The sftpsync Web UI requires JavaScript to be enabled.</p>
+  </noscript>
+</body>
+</html>
