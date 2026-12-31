@@ -1,4 +1,5 @@
 import { buildWizardView } from "./wizard.js";
+import { buildActivityView, buildLogsView, buildDiagnosticsView } from "./views.js";
 
 const state = {
   csrfToken: null,
@@ -201,6 +202,9 @@ function showSessionExpired() {
   setDaemonStatus("Session expired", "down");
   updateLiveStatus();
   clearBanners();
+  if (state.view && typeof state.view.destroy === "function") state.view.destroy();
+  state.view = null;
+  state.routeKey = null;
   const notice = el("section", { className: "stub-card", attrs: { role: "alert" } }, [
     el("h2", { text: "Session expired" }),
     el("p", { text: "Re-open the URL printed by `sftpsync ui`. The bootstrap token is single-use for this server process." }),
@@ -1106,6 +1110,22 @@ function wizardContext() {
   };
 }
 
+function viewsContext() {
+  return {
+    apiFetch,
+    getJobs: () => state.jobs.slice(),
+    jobDisplayName,
+    formatTime,
+    formatTimeOrDash,
+    formatBytes,
+    basename,
+    copyText,
+    announce: (message) => setText(liveRegion, message),
+    isSessionExpired: () => state.sessionExpired,
+    isDaemonDown: () => state.daemonDown,
+  };
+}
+
 function buildView(route) {
   switch (route.name) {
     case "dashboard":
@@ -1117,25 +1137,11 @@ function buildView(route) {
     case "add-job":
       return buildWizardView({ mode: "add" }, wizardContext());
     case "activity":
-      return buildStubView(
-        "Activity / History",
-        "Activity and transfer history",
-        "Cross-job transfer history is planned for the next Web UI iteration (#57), backed by the daemon history endpoint.",
-      );
+      return buildActivityView(viewsContext());
     case "logs":
-      return buildStubView(
-        "Logs",
-        "Daemon logs",
-        route.query.job
-          ? `The live log viewer with job and level filters is planned for the next Web UI iteration (#57). The selected job filter is ${route.query.job}.`
-          : "The live log viewer with job and level filters is planned for the next Web UI iteration (#57). For now run `sftpsync logs` in a terminal.",
-      );
+      return buildLogsView({ job: route.query.job || "" }, viewsContext());
     case "diagnostics":
-      return buildStubView(
-        "Diagnostics",
-        "Diagnostics",
-        "The visual doctor checklist is planned for the next Web UI iteration (#57). For now run `sftpsync doctor` in a terminal.",
-      );
+      return buildDiagnosticsView(viewsContext());
     default:
       return buildStubView(
         "Not found",
@@ -1207,10 +1213,7 @@ function afterViewBuilt(view, route) {
   if (view.name === "dashboard") {
     for (const job of state.jobs) ensureConfig(job.id);
   }
-  if (view.name === "wizard" && typeof view.activate === "function") view.activate();
-  if (route.name === "logs" && route.query.job) {
-    // Logs view is a stub until #57; keeping the parsed filter makes the link navigable.
-  }
+  if (typeof view.activate === "function") view.activate();
 }
 
 function fetchJobOnce(id) {
