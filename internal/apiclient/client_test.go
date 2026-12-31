@@ -71,6 +71,93 @@ func TestListJobsRejectsMalformedJSON(t *testing.T) {
 	}
 }
 
+func TestJobHistorySuccess(t *testing.T) {
+	body := `{"items":[{"time":"2026-01-02T03:04:05Z","path":"/photos/a.jpg","outcome":"renamed","bytes":12,"detail":"a-2.jpg"}],"next_cursor":"next1"}`
+	var gotPath, gotMethod, gotQuery string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod, gotQuery = r.URL.Path, r.Method, r.URL.RawQuery
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(body))
+	})
+
+	page, err := c.JobHistory("abc12345", "renamed", 25, "abc")
+	if err != nil {
+		t.Fatalf("JobHistory: %v", err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/jobs/abc12345/history" {
+		t.Fatalf("request = %s %s, want GET /jobs/abc12345/history", gotMethod, gotPath)
+	}
+	for _, want := range []string{"outcome=renamed", "limit=25", "cursor=abc"} {
+		if !strings.Contains(gotQuery, want) {
+			t.Fatalf("query = %q, want %s", gotQuery, want)
+		}
+	}
+	if page.NextCursor != "next1" || len(page.Items) != 1 {
+		t.Fatalf("page = %+v", page)
+	}
+	entry := page.Items[0]
+	if entry.Path != "/photos/a.jpg" || entry.Outcome != "renamed" || entry.Bytes != 12 || entry.Detail != "a-2.jpg" {
+		t.Fatalf("entry = %+v", entry)
+	}
+	if entry.Time.Format("2006-01-02T15:04:05Z") != "2026-01-02T03:04:05Z" {
+		t.Fatalf("time = %v", entry.Time)
+	}
+
+	var emptyQuery string
+	empty := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		emptyQuery = r.URL.RawQuery
+		w.Write([]byte(`{"items":[]}`))
+	})
+	if _, err := empty.JobHistory("abc12345", "", 0, ""); err != nil {
+		t.Fatalf("JobHistory with empty filters: %v", err)
+	}
+	if emptyQuery != "" {
+		t.Fatalf("query = %q, want no params when filters are empty", emptyQuery)
+	}
+}
+
+func TestJobHistoryNotFound(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "job not found", http.StatusNotFound)
+	})
+
+	_, err := c.JobHistory("abc12345", "", 0, "")
+	if err == nil {
+		t.Fatal("JobHistory returned nil error for a 404 response")
+	}
+	if !strings.Contains(err.Error(), "abc12345") || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("error = %v, want job id and not found", err)
+	}
+}
+
+func TestJobHistoryDaemonError(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "invalid outcome", http.StatusBadRequest)
+	})
+
+	_, err := c.JobHistory("abc12345", "bogus", 0, "")
+	if err == nil {
+		t.Fatal("JobHistory returned nil error for a 400 response")
+	}
+	if !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "invalid outcome") {
+		t.Fatalf("error = %v, want status code and daemon message", err)
+	}
+}
+
+func TestJobHistoryRejectsMalformedJSON(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"items":[`))
+	})
+
+	_, err := c.JobHistory("abc12345", "", 0, "")
+	if err == nil {
+		t.Fatal("JobHistory returned nil error for malformed JSON")
+	}
+	if !strings.Contains(err.Error(), "decode") {
+		t.Fatalf("error = %v, want a decode error", err)
+	}
+}
+
 func TestAddJobValidatesStatus(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "load config: no such file", http.StatusInternalServerError)
@@ -363,6 +450,7 @@ func TestTransportErrorFromControlMethods(t *testing.T) {
 		func() error { _, err := c.ResumeJob("abc12345"); return err },
 		func() error { _, err := c.ReloadJob("abc12345"); return err },
 		func() error { _, err := c.UpdateJobConfig("abc12345", []byte("name: x\n")); return err },
+		func() error { _, err := c.JobHistory("abc12345", "", 0, ""); return err },
 		func() error { return c.Shutdown() },
 		func() error { return c.Ping() },
 	} {

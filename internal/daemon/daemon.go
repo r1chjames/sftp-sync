@@ -16,10 +16,31 @@ import (
 	"time"
 
 	"github.com/r1chjames/sftp-sync/internal/config"
+	"github.com/r1chjames/sftp-sync/internal/state"
 	"github.com/r1chjames/sftp-sync/internal/syncer"
 )
 
 const dataDir = "~/.local/share/sftpsync"
+
+func jobHistoryPath(id string) string {
+	return config.ExpandHome(dataDir + "/jobs/" + id + ".history.jsonl")
+}
+
+func newJobHistory(id string) *state.HistoryStore {
+	return state.NewHistoryStore(jobHistoryPath(id))
+}
+
+func attachJobHistory(s jobSyncer, store *state.HistoryStore, id string) {
+	if h, ok := s.(interface {
+		SetHistory(func(state.HistoryEntry))
+	}); ok {
+		h.SetHistory(func(entry state.HistoryEntry) {
+			if err := store.Append(entry); err != nil {
+				slog.Warn("job history append failed", "job_id", id, "error", err)
+			}
+		})
+	}
+}
 
 // SocketPath returns the path to the daemon's Unix socket.
 func SocketPath() string {
@@ -96,8 +117,10 @@ func (d *Daemon) AddJob(configPath string) (*Job, error) {
 	id := newID()
 	// Override state path so each job has its own manifest.
 	cfg.StatePath = config.ExpandHome(dataDir + "/jobs/" + id + ".json")
+	store := newJobHistory(id)
 
 	s := d.buildSyncer(cfg)
+	attachJobHistory(s, store, id)
 	if err := s.Start(d.ctx); err != nil {
 		slog.Error("job syncer start failed", "job_id", id, "job_name", cfg.Name, "error", err)
 		return nil, fmt.Errorf("start syncer: %w", err)
@@ -110,6 +133,7 @@ func (d *Daemon) AddJob(configPath string) (*Job, error) {
 		AddedAt:    time.Now(),
 		LocalPath:  cfg.LocalPath,
 		syncer:     s,
+		history:    store,
 	}
 
 	d.mu.Lock()
@@ -140,9 +164,11 @@ func (d *Daemon) ReloadJob(id string) (*Job, error) {
 	}
 	// Keep the existing manifest so the reload does not re-download everything.
 	cfg.StatePath = config.ExpandHome(dataDir + "/jobs/" + id + ".json")
+	store := newJobHistory(id)
 
 	paused := job.syncer.IsPaused()
 	s := d.buildSyncer(cfg)
+	attachJobHistory(s, store, id)
 	if paused {
 		// Pause before Start so the new run loop's first gate check already sees
 		// the paused state and never opens an SFTP connection on reload.
@@ -164,6 +190,7 @@ func (d *Daemon) ReloadJob(id string) (*Job, error) {
 	current.syncer = s
 	current.Name = cfg.Name
 	current.LocalPath = cfg.LocalPath
+	current.history = store
 	d.mu.Unlock()
 
 	old.Stop()
@@ -384,8 +411,10 @@ func (d *Daemon) loadRegistry() error {
 			continue
 		}
 		cfg.StatePath = config.ExpandHome(dataDir + "/jobs/" + entry.ID + ".json")
+		store := newJobHistory(entry.ID)
 
 		s := d.buildSyncer(cfg)
+		attachJobHistory(s, store, entry.ID)
 		if entry.Paused {
 			// Pause before Start so the run loop's first gate check already
 			// sees the paused state. Pausing after Start would race the
@@ -408,6 +437,7 @@ func (d *Daemon) loadRegistry() error {
 			AddedAt:    entry.AddedAt,
 			LocalPath:  cfg.LocalPath,
 			syncer:     s,
+			history:    store,
 		}
 		slog.Info("restored job", "job_id", entry.ID, "job_name", name, "config_path", entry.ConfigPath)
 	}

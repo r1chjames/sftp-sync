@@ -12,6 +12,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+
+	"github.com/r1chjames/sftp-sync/internal/state"
 )
 
 // ServeAPI starts an HTTP server on the Unix socket and blocks until the
@@ -60,6 +63,7 @@ func (d *Daemon) newMux() *http.ServeMux {
 	mux.HandleFunc("POST /jobs/{id}/resume", d.handleResumeJob)
 	mux.HandleFunc("POST /jobs/{id}/reload", d.handleReloadJob)
 	mux.HandleFunc("PUT /jobs/{id}/config", d.handleUpdateJobConfig)
+	mux.HandleFunc("GET /jobs/{id}/history", d.handleJobHistory)
 	mux.HandleFunc("POST /shutdown", d.handleShutdown)
 	return mux
 }
@@ -220,6 +224,47 @@ func (d *Daemon) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, job.toResponse())
+}
+
+func (d *Daemon) handleJobHistory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	job, ok := d.GetJob(id)
+	if !ok {
+		slog.Warn("job not found", "job_id", id, "action", "history")
+		http.Error(w, fmt.Sprintf("job %s not found", id), http.StatusNotFound)
+		return
+	}
+
+	q := r.URL.Query()
+	limit := 0
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			http.Error(w, fmt.Sprintf("invalid limit: %s", raw), http.StatusBadRequest)
+			return
+		}
+		limit = n
+	}
+
+	store := job.history
+	if store == nil {
+		store = state.NewHistoryStore(jobHistoryPath(id))
+	}
+
+	page, err := store.Query(q.Get("outcome"), limit, q.Get("cursor"))
+	if err != nil {
+		if errors.Is(err, state.ErrInvalidOutcome) || errors.Is(err, state.ErrInvalidCursor) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		slog.Error("job history query failed", "job_id", id, "error", err)
+		http.Error(w, "failed to query job history", http.StatusInternalServerError)
+		return
+	}
+	if page.Items == nil {
+		page.Items = []state.HistoryEntry{}
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (d *Daemon) handleRemoveJob(w http.ResponseWriter, r *http.Request) {
