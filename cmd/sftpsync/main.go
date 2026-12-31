@@ -34,6 +34,9 @@ type jobClient interface {
 	Shutdown() error
 }
 
+// version is stamped at release time via -X main.version.
+var version = "dev"
+
 const usageText = `usage: sftpsync <command> [args]
 
 commands:
@@ -45,6 +48,7 @@ commands:
   resume <id>         clear the paused state and scan immediately
   remove <id>         stop and remove a job
   stop                shut down the daemon
+  version             print the client version
 
 exit codes:
   0 success, 1 request failed, 2 invalid command line
@@ -67,6 +71,10 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 	hasArg := len(args) > 1
 
 	switch command {
+	case "version", "--version", "-version", "-v":
+		fmt.Fprintln(stdout, version)
+		return exitOK
+
 	case "add":
 		if !hasArg {
 			return usageError(stderr, "add <config-file>")

@@ -7,6 +7,9 @@ import (
 	"github.com/r1chjames/sftp-sync/internal/apiclient"
 )
 
+// version is stamped at release time via -X main.version.
+var version = "dev"
+
 func main() {
 	systray.Run(onReady, onExit)
 }
