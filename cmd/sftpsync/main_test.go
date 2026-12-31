@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -882,5 +883,182 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunListJSONEmpty(t *testing.T) {
+	code, stdout, stderr := runCLI(t, &fakeClient{}, "list", "--json")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want no output", stderr)
+	}
+	if strings.TrimSpace(stdout) != "[]" {
+		t.Fatalf("stdout = %q, want []", stdout)
+	}
+}
+
+func TestRunListJSONPopulated(t *testing.T) {
+	jobs := []daemon.JobResponse{{
+		ID:         "aaaaaaaa",
+		Name:       "Sony A7IV",
+		ConfigPath: "/tmp/a.yaml",
+		Status:     daemon.StatusResponse{Phase: "idle"},
+	}}
+
+	code, stdout, stderr := runCLI(t, &fakeClient{jobs: jobs}, "list", "--json")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want no output", stderr)
+	}
+
+	var got []daemon.JobResponse
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("unmarshal stdout: %v\nstdout = %q", err, stdout)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d jobs, want 1", len(got))
+	}
+	if got[0].ID != "aaaaaaaa" || got[0].Name != "Sony A7IV" || got[0].ConfigPath != "/tmp/a.yaml" || got[0].Status.Phase != "idle" {
+		t.Fatalf("job = %+v, want ID/Name/ConfigPath/Phase to match", got[0])
+	}
+}
+
+func TestRunStatusJSONEmpty(t *testing.T) {
+	code, stdout, stderr := runCLI(t, &fakeClient{}, "status", "--json")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if strings.TrimSpace(stdout) != "[]" {
+		t.Fatalf("stdout = %q, want []", stdout)
+	}
+}
+
+func TestRunStatusJSONAll(t *testing.T) {
+	jobs := []daemon.JobResponse{
+		{ID: "aaaaaaaa", Status: daemon.StatusResponse{Phase: "idle"}},
+		{ID: "bbbbbbbb", Status: daemon.StatusResponse{Phase: "paused"}},
+	}
+
+	code, stdout, stderr := runCLI(t, &fakeClient{jobs: jobs}, "status", "--json")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+
+	var got []daemon.JobResponse
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("unmarshal stdout: %v\nstdout = %q", err, stdout)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d jobs, want 2", len(got))
+	}
+	if got[0].ID != "aaaaaaaa" || got[1].ID != "bbbbbbbb" {
+		t.Fatalf("job IDs = %q, %q, want aaaaaaaa, bbbbbbbb in order", got[0].ID, got[1].ID)
+	}
+}
+
+func TestRunStatusJSONSingleBeforeAndAfter(t *testing.T) {
+	jobs := []daemon.JobResponse{{
+		ID:     "abc12345",
+		Status: daemon.StatusResponse{Phase: "idle"},
+	}}
+
+	for _, args := range [][]string{
+		{"status", "--json", "abc12345"},
+		{"status", "abc12345", "--json"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, &fakeClient{jobs: jobs}, args...)
+			if code != exitOK {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+			}
+			if stderr != "" {
+				t.Fatalf("stderr = %q, want no output", stderr)
+			}
+
+			var got daemon.JobResponse
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("unmarshal stdout: %v\nstdout = %q", err, stdout)
+			}
+			if got.ID != "abc12345" || got.Status.Phase != "idle" {
+				t.Fatalf("job = %+v, want ID abc12345 and phase idle", got)
+			}
+		})
+	}
+}
+
+func TestRunStatusJSONUnknownJob(t *testing.T) {
+	c := &fakeClient{jobs: []daemon.JobResponse{{ID: "aaaaaaaa"}}}
+	code, stdout, stderr := runCLI(t, c, "status", "--json", "nope1234")
+
+	if code != exitFailure {
+		t.Fatalf("exit code = %d, want %d", code, exitFailure)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want no output", stdout)
+	}
+	if !strings.Contains(stderr, "job nope1234 not found") {
+		t.Fatalf("stderr = %q, want an actionable message", stderr)
+	}
+}
+
+func TestRunVersionJSON(t *testing.T) {
+	old := version
+	version = "v9.8.7"
+	t.Cleanup(func() { version = old })
+
+	c := &fakeClient{err: errors.New("daemon must not be contacted")}
+	code, stdout, stderr := runCLI(t, c, "version", "--json")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want no output", stderr)
+	}
+	if len(c.calls) != 0 {
+		t.Fatalf("client was called with %v", c.calls)
+	}
+
+	var got struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("unmarshal stdout: %v\nstdout = %q", err, stdout)
+	}
+	if got.Version != "v9.8.7" {
+		t.Fatalf("version = %q, want v9.8.7", got.Version)
+	}
+}
+
+func TestRunListAndStatusRejectBadArgs(t *testing.T) {
+	for _, args := range [][]string{{"list", "--bogus"}, {"status", "--bogus"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			c := &fakeClient{}
+			code, stdout, stderr := runCLI(t, c, args...)
+
+			if code != exitUsage {
+				t.Fatalf("exit code = %d, want %d", code, exitUsage)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q, want no output", stdout)
+			}
+			if !strings.Contains(stderr, "usage: sftpsync ") {
+				t.Fatalf("stderr = %q, want a usage line", stderr)
+			}
+			if len(c.calls) != 0 {
+				t.Fatalf("client was called with %v", c.calls)
+			}
+		})
+	}
+}
+
+func TestUsageListsDoctorAndJSON(t *testing.T) {
+	for _, want := range []string{"  doctor", "list [--json]", "status [<id>] [--json]", "version [--json]"} {
+		if !strings.Contains(usageText, want) {
+			t.Fatalf("usageText missing %q:\n%s", want, usageText)
+		}
 	}
 }

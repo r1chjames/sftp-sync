@@ -59,21 +59,23 @@ commands:
                       check a config file without contacting the daemon
   test [--json] <config-file>
                       validate config, connect and dry-run scan a remote
-  list                list all jobs
-  status [<id>]       show job status (all jobs if no id given)
+  list [--json]       list all jobs
+  status [<id>] [--json]
+                      show job status (all jobs if no id given)
   sync <id>           scan and download now
   pause <id>          stop starting new scans and downloads
   resume <id>         clear the paused state and scan immediately
   reload <id>         reload the job config in place
   remove <id>         stop and remove a job
   stop                shut down the daemon
+  doctor [--json]     check daemon, socket, config and environment health
   upgrade [--version <tag>] [--check]
                       upgrade sftpsync and sftpsyncd from GitHub releases
   uninstall [--purge] [--yes]
                       remove sftpsync and its service (--purge deletes data)
   logs [<id>] [-f] [--lines N]
                       show daemon log entries, optionally for one job
-  version             print the client version
+  version [--json]    print the client version
 
 exit codes:
   0 success, 1 request failed, 2 invalid command line
@@ -97,8 +99,7 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 
 	switch command {
 	case "version", "--version", "-version", "-v":
-		fmt.Fprintln(stdout, version)
-		return exitOK
+		return runVersion(args[1:], stdout, stderr)
 
 	case "add":
 		if !hasArg {
@@ -122,15 +123,13 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 		return runTest(args[1:], stdout, stderr)
 
 	case "list", "ls":
-		jobs, err := c.ListJobs()
-		if err != nil {
-			return failedf(stderr, "%s", failureMessage(err))
-		}
-		printJobList(stdout, jobs)
-		return exitOK
+		return runList(args[1:], stdout, stderr, c)
 
 	case "status":
 		return runStatus(c, args[1:], stdout, stderr)
+
+	case "doctor":
+		return runDoctor(args[1:], stdout, stderr, c)
 
 	case "logs":
 		return runLogs(args[1:], stdout, stderr)
@@ -185,6 +184,69 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 		fmt.Fprint(stderr, usageText)
 		return exitUsage
 	}
+}
+
+func runVersion(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var asJSON bool
+	fs.BoolVar(&asJSON, "json", false, "emit JSON")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, usageText)
+			return exitOK
+		}
+		fmt.Fprintf(stderr, "version: %v\n", err)
+		return usageError(stderr, "version [--json]")
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "version: unexpected argument: %s\n", fs.Arg(0))
+		return usageError(stderr, "version [--json]")
+	}
+
+	if asJSON {
+		writeJSON(stdout, struct {
+			Version string `json:"version"`
+		}{Version: version})
+	} else {
+		fmt.Fprintln(stdout, version)
+	}
+	return exitOK
+}
+
+func runList(args []string, stdout, stderr io.Writer, c jobClient) int {
+	const usage = "list [--json]"
+
+	fs := flag.NewFlagSet("list", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var asJSON bool
+	fs.BoolVar(&asJSON, "json", false, "emit JSON")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, usageText)
+			return exitOK
+		}
+		fmt.Fprintf(stderr, "list: %v\n", err)
+		return usageError(stderr, usage)
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "list: unexpected argument: %s\n", fs.Arg(0))
+		return usageError(stderr, usage)
+	}
+
+	jobs, err := c.ListJobs()
+	if err != nil {
+		return failedf(stderr, "%s", failureMessage(err))
+	}
+	if asJSON {
+		if jobs == nil {
+			jobs = []daemon.JobResponse{}
+		}
+		writeJSON(stdout, jobs)
+		return exitOK
+	}
+	printJobList(stdout, jobs)
+	return exitOK
 }
 
 func runUpgrade(args []string, stdout, stderr io.Writer) int {
@@ -330,22 +392,66 @@ func controlJob(c jobClient, action, id string) (daemon.JobResponse, error) {
 }
 
 func runStatus(c jobClient, args []string, stdout, stderr io.Writer) int {
+	const usage = "status [<id>] [--json]"
+
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var asJSON bool
+	fs.BoolVar(&asJSON, "json", false, "emit JSON")
+
+	// The flag package stops at the first positional argument, so parse again
+	// on the remainder to allow flags before or after the optional job id.
+	var positional []string
+	rest := args
+	for len(rest) > 0 {
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprint(stderr, usageText)
+				return exitOK
+			}
+			fmt.Fprintf(stderr, "status: %v\n", err)
+			return usageError(stderr, usage)
+		}
+		rest = fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		positional = append(positional, rest[0])
+		rest = rest[1:]
+	}
+
+	if len(positional) > 1 {
+		fmt.Fprintf(stderr, "status: unexpected argument: %s\n", positional[1])
+		return usageError(stderr, usage)
+	}
+
 	jobs, err := c.ListJobs()
 	if err != nil {
 		return failedf(stderr, "%s", failureMessage(err))
 	}
 
-	if len(args) > 0 {
-		id := args[0]
+	if len(positional) == 1 {
+		id := positional[0]
 		for _, j := range jobs {
 			if j.ID == id {
-				printJobDetail(stdout, j)
+				if asJSON {
+					writeJSON(stdout, j)
+				} else {
+					printJobDetail(stdout, j)
+				}
 				return exitOK
 			}
 		}
 		return failedf(stderr, "job %s not found", id)
 	}
 
+	if asJSON {
+		if jobs == nil {
+			jobs = []daemon.JobResponse{}
+		}
+		writeJSON(stdout, jobs)
+		return exitOK
+	}
 	if len(jobs) == 0 {
 		fmt.Fprintln(stdout, "no jobs")
 		return exitOK

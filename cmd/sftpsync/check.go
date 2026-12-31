@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 
 	"github.com/r1chjames/sftp-sync/internal/config"
 	"github.com/r1chjames/sftp-sync/internal/humanize"
@@ -92,7 +91,10 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 
 	out.Valid = true
 	out.Name = cfg.Name
-	out.Warnings = validateWarnings(path, cfg)
+	out.Warnings = cfg.Warnings()
+	if out.Warnings == nil {
+		out.Warnings = []string{}
+	}
 	if asJSON {
 		writeJSON(stdout, out)
 		return exitOK
@@ -106,17 +108,6 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "warning: %s\n", warning)
 	}
 	return exitOK
-}
-
-func validateWarnings(path string, cfg *config.Config) []string {
-	warnings := []string{}
-	if cfg.SFTP.Password != "" {
-		warnings = append(warnings, "sftp.password is set literally in the config file; prefer key_path or ssh-agent")
-	}
-	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&^0o600 != 0 {
-		warnings = append(warnings, fmt.Sprintf("config file %s has permissions %04o; run chmod 600", path, info.Mode().Perm()))
-	}
-	return warnings
 }
 
 var dryRunForCLI = func(ctx context.Context, cfg *config.Config) syncer.DryRunResult {
