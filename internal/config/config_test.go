@@ -263,3 +263,43 @@ func TestVerifyDefaultAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadGroupSidecars(t *testing.T) {
+	tests := []struct {
+		name string
+		sync string
+		want bool
+	}{
+		{name: "omitted defaults to true", sync: "sync:\n  interval: 60s\n", want: true},
+		{name: "explicit true", sync: "sync:\n  interval: 60s\n  group_sidecars: true\n", want: true},
+		{name: "explicit false", sync: "sync:\n  interval: 60s\n  group_sidecars: false\n", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			contents := "sftp:\n  host: example.com\n  user: test\n  remote_path: /photos\nlocal_path: /tmp/sync\n" + tt.sync
+			if err := os.WriteFile(path, []byte(contents), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Sync.GroupSidecars == nil {
+				t.Fatal("GroupSidecars = nil, want non-nil")
+			}
+			if *cfg.Sync.GroupSidecars != tt.want {
+				t.Fatalf("GroupSidecars = %v, want %v", *cfg.Sync.GroupSidecars, tt.want)
+			}
+			if cfg.Sync.ShouldGroupSidecars() != tt.want {
+				t.Fatalf("ShouldGroupSidecars() = %v, want %v", cfg.Sync.ShouldGroupSidecars(), tt.want)
+			}
+		})
+	}
+
+	if !(SyncConfig{}).ShouldGroupSidecars() {
+		t.Fatal("zero-value ShouldGroupSidecars() = false, want true")
+	}
+}

@@ -72,6 +72,12 @@ sync:
   # which costs a second transfer per verified file.
   verify: size
 
+  # Keep files sharing a filename stem in the same remote directory together
+  # in one EXIF-dated folder: RAW+JPEG (IMG_1234.CR3 + IMG_1234.JPG), Live
+  # Photos (IMG_1234.HEIC + IMG_1234.MOV), and sidecars (IMG_1234.XMP/AAE).
+  # Set false to place every file independently.
+  group_sidecars: true
+
 # Path for the state manifest (tracks what has been synced).
 # Defaults to ~/.local/share/sftpsync/manifest.json
 # state_path: ~/.local/share/sftpsync/manifest.json
