@@ -25,6 +25,10 @@ func onReady() {
 	menu := buildMenu()
 	r := newRefresher()
 
+	// Subtle background update check, at most once a day unless the user
+	// re-enables it. Failures stay silent.
+	go menu.checkForUpdate(false)
+
 	// Start polling; update menu on each result.
 	r.start(client, menu.update)
 

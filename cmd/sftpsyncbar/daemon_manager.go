@@ -91,13 +91,21 @@ func daemonLogPath() string {
 }
 
 func findDaemonBinary() (string, error) {
+	return findBinary("sftpsyncd")
+}
+
+func findSftpsyncBinary() (string, error) {
+	return findBinary("sftpsync")
+}
+
+func findBinary(name string) (string, error) {
 	// 1. Same directory as this executable. EvalSymlinks resolves macOS
 	// paths that os.Executable can return through /private or temp dirs.
 	if exe, err := os.Executable(); err == nil {
 		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = resolved
 		}
-		candidate := filepath.Join(filepath.Dir(exe), "sftpsyncd")
+		candidate := filepath.Join(filepath.Dir(exe), name)
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate, nil
 		}
@@ -105,13 +113,13 @@ func findDaemonBinary() (string, error) {
 	// 2. Working directory — covers IDE runs where the binary is copied to a
 	// temp dir but cwd is the project root.
 	if cwd, err := os.Getwd(); err == nil {
-		candidate := filepath.Join(cwd, "sftpsyncd")
+		candidate := filepath.Join(cwd, name)
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate, nil
 		}
 	}
 	// 3. $PATH
-	return exec.LookPath("sftpsyncd")
+	return exec.LookPath(name)
 }
 
 // pickConfigFile opens a native macOS file-chooser and returns the selected path.

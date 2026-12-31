@@ -3,11 +3,18 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/getlantern/systray"
 	"github.com/r1chjames/sftp-sync/internal/apiclient"
@@ -188,22 +195,51 @@ type appMenu struct {
 	notice            *systray.MenuItem
 	noJobs            *systray.MenuItem
 	slots             [maxSlots]jobSlot
-	moreJobs          *systray.MenuItem
+	pageLabel         *systray.MenuItem
+	prevPageItem      *systray.MenuItem
+	nextPageItem      *systray.MenuItem
+	pageMu            sync.Mutex
+	page              int
+	totalPages        int
+	dashboardItem     *systray.MenuItem
+	addWizardItem     *systray.MenuItem
 	addItem           *systray.MenuItem
 	stopAllItem       *systray.MenuItem
 	startDaemonItem   *systray.MenuItem
 	openLogItem       *systray.MenuItem
 	refreshItem       *systray.MenuItem
 	notificationsItem *systray.MenuItem
-	tracker           *notify.Tracker
-	notifier          notify.Notifier
-	trackerMu         sync.Mutex
-	quitItem          *systray.MenuItem
+	launchAtLoginItem *systray.MenuItem
+	checkUpdatesItem  *systray.MenuItem
+	updateItem        *systray.MenuItem
+	updateMu          sync.Mutex
+	updateURL         string
+	versionItem       *systray.MenuItem
+
+	prefsMu   sync.Mutex
+	prefs     menubar.Prefs
+	prefsPath string
+
+	ui *uiProcess
+
+	tracker   *notify.Tracker
+	notifier  notify.Notifier
+	trackerMu sync.Mutex
+	quitItem  *systray.MenuItem
 }
 
 func buildMenu() *appMenu {
-	m := &appMenu{}
+	m := &appMenu{ui: &uiProcess{}}
 	m.tracker = notify.NewTracker()
+
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		m.prefsPath = menubar.PrefsPath(home)
+		m.prefs = menubar.LoadPrefs(m.prefsPath)
+	} else {
+		m.prefs = menubar.DefaultPrefs()
+	}
+	launchAtLogin := home != "" && menubar.LaunchAtLoginEnabled(menubar.LaunchAgentPlistPath(home))
 
 	m.daemonStatus = systray.AddMenuItem("Daemon: starting…", "")
 	m.daemonStatus.Disable()
@@ -238,24 +274,66 @@ func buildMenu() *appMenu {
 		s.clear()
 	}
 
-	m.noJobs = systray.AddMenuItem("No jobs — use 'Add Job' to get started", "")
+	m.pageLabel = systray.AddMenuItem("", "")
+	m.pageLabel.Disable()
+	m.pageLabel.Hide()
+	m.prevPageItem = systray.AddMenuItem("Previous Page", "Show the previous page of jobs")
+	m.prevPageItem.Hide()
+	m.nextPageItem = systray.AddMenuItem("Next Page", "Show the next page of jobs")
+	m.nextPageItem.Hide()
+
+	m.noJobs = systray.AddMenuItem("No jobs — add one from the menu to get started", "")
 	m.noJobs.Disable()
-	m.moreJobs = systray.AddMenuItem("", "")
-	m.moreJobs.Disable()
-	m.moreJobs.Hide()
 
 	systray.AddSeparator()
-	m.addItem = systray.AddMenuItem("Add Job…", "Select a config file to start a new sync job")
+	m.dashboardItem = systray.AddMenuItem("Open Dashboard…", "Open the sftpsync web dashboard in your browser")
+	m.addWizardItem = systray.AddMenuItem("Add Job (Web Wizard)…", "Open the dashboard at the new-job wizard")
+	m.addItem = systray.AddMenuItem("Add Job from YAML…", "Select a config file to start a new sync job")
 	m.stopAllItem = systray.AddMenuItem("Stop All Syncs", "Stop the sync daemon and all running jobs")
 	m.startDaemonItem = systray.AddMenuItem("Start Daemon", "Start the sync daemon")
 	m.startDaemonItem.Hide()
 	m.openLogItem = systray.AddMenuItem("Open Daemon Log", "Open the sync daemon's log file")
 	m.refreshItem = systray.AddMenuItem("Refresh Status", "Fetch the latest job status now")
 	m.notificationsItem = systray.AddMenuItemCheckbox("Notifications", "Show desktop notifications when a sync finishes or fails", true)
+	m.checkUpdatesItem = systray.AddMenuItemCheckbox("Check for Updates", "Check GitHub Releases for a newer version (at most once a day)", m.prefs.CheckForUpdates)
+	m.launchAtLoginItem = systray.AddMenuItemCheckbox("Launch at Login", "Start sftpsyncbar automatically when you log in", launchAtLogin)
 	systray.AddSeparator()
+	m.updateItem = systray.AddMenuItem("", "Open the release page in your browser")
+	m.updateItem.Hide()
+	m.applyUpdateNotice()
+	m.versionItem = systray.AddMenuItem("", "")
+	m.versionItem.Disable()
+	if label := menubar.VersionLabel(version); label != "" {
+		m.versionItem.SetTitle(label)
+		m.versionItem.Show()
+	} else {
+		m.versionItem.Hide()
+	}
 	m.quitItem = systray.AddMenuItem("Quit", "Quit sftpsync menu bar app")
 
 	return m
+}
+
+// uiProcess tracks the `sftpsync ui` dashboard server this app spawned.
+type uiProcess struct {
+	mu  sync.Mutex
+	cmd *exec.Cmd
+}
+
+func (u *uiProcess) set(cmd *exec.Cmd) {
+	u.mu.Lock()
+	u.cmd = cmd
+	u.mu.Unlock()
+}
+
+func (u *uiProcess) stop() {
+	u.mu.Lock()
+	cmd := u.cmd
+	u.cmd = nil
+	u.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
 }
 
 // setNotice reports a menu-level failure, such as a job that could not be added
@@ -316,6 +394,7 @@ func (m *appMenu) update(jobs []daemon.JobResponse, err error) {
 	if err != nil {
 		m.daemonStatus.SetTitle("Daemon: Not Running ●")
 		m.addItem.Disable()
+		m.addWizardItem.Disable()
 		m.stopAllItem.Hide()
 		m.startDaemonItem.Show()
 		m.showNoJobs()
@@ -323,26 +402,41 @@ func (m *appMenu) update(jobs []daemon.JobResponse, err error) {
 	}
 	m.daemonStatus.SetTitle("Daemon: Running ●")
 	m.addItem.Enable()
+	m.addWizardItem.Enable()
 	m.stopAllItem.Show()
 	m.startDaemonItem.Hide()
 
 	m.notifyTracker(jobs)
 
+	totalPages := menubar.TotalPages(len(jobs), maxSlots)
+	m.pageMu.Lock()
+	m.page = menubar.ClampPage(m.page, totalPages)
+	m.totalPages = totalPages
+	page := m.page
+	m.pageMu.Unlock()
+
+	visible := menubar.PageSlice(jobs, page, maxSlots)
 	for i := range m.slots {
 		s := &m.slots[i]
-		if i >= len(jobs) {
+		if i >= len(visible) {
 			s.clear()
 			continue
 		}
-		s.show(jobs[i])
+		s.show(visible[i])
 	}
 
-	// Never hide jobs silently.
-	if notice := menubar.AdditionalJobsNotice(len(jobs), maxSlots); notice != "" {
-		m.moreJobs.SetTitle(notice)
-		m.moreJobs.Show()
+	// Paginate rather than hide jobs: show which page is shown and let the
+	// user step through the rest.
+	if len(jobs) > maxSlots {
+		m.pageLabel.SetTitle(menubar.PageLabel(page, totalPages, len(jobs)))
+		m.pageLabel.Show()
+		prev, next := menubar.PageNav(page, totalPages)
+		m.setNavItem(m.prevPageItem, prev)
+		m.setNavItem(m.nextPageItem, next)
 	} else {
-		m.moreJobs.Hide()
+		m.pageLabel.Hide()
+		m.prevPageItem.Hide()
+		m.nextPageItem.Hide()
 	}
 
 	if len(jobs) == 0 {
@@ -352,12 +446,217 @@ func (m *appMenu) update(jobs []daemon.JobResponse, err error) {
 	}
 }
 
+// setNavItem shows a page navigation row and enables it only when the page
+// exists.
+func (m *appMenu) setNavItem(item *systray.MenuItem, enabled bool) {
+	item.Show()
+	if enabled {
+		item.Enable()
+		return
+	}
+	item.Disable()
+}
+
 func (m *appMenu) showNoJobs() {
 	for i := range m.slots {
 		m.slots[i].clear()
 	}
-	m.moreJobs.Hide()
+	m.pageLabel.Hide()
+	m.prevPageItem.Hide()
+	m.nextPageItem.Hide()
 	m.noJobs.Show()
+}
+
+// stepPage moves the job page and refreshes the menu.
+func (m *appMenu) stepPage(delta int, r *refresher) {
+	m.pageMu.Lock()
+	m.page = menubar.ClampPage(m.page+delta, m.totalPages)
+	m.pageMu.Unlock()
+	r.now()
+}
+
+// openDashboard launches `sftpsync ui`, which serves the dashboard and opens
+// the browser itself. It runs in the background so the menu bar never freezes.
+func (m *appMenu) openDashboard() {
+	m.clearNotice()
+	bin, err := findSftpsyncBinary()
+	if err != nil {
+		m.setNotice(fmt.Sprintf("open dashboard failed: sftpsync not found: %v", err))
+		return
+	}
+	cmd := exec.Command(bin, "ui")
+	if err := cmd.Start(); err != nil {
+		m.setNotice(fmt.Sprintf("open dashboard failed: %v", err))
+		return
+	}
+	m.ui.set(cmd)
+}
+
+// openWizard launches `sftpsync ui --no-open`, reads the URL it prints, and
+// opens the new-job wizard in the browser.
+func (m *appMenu) openWizard() {
+	m.clearNotice()
+	bin, err := findSftpsyncBinary()
+	if err != nil {
+		m.setNotice(fmt.Sprintf("open dashboard failed: sftpsync not found: %v", err))
+		return
+	}
+	cmd := exec.Command(bin, "ui", "--no-open")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		m.setNotice(fmt.Sprintf("open dashboard failed: %v", err))
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		m.setNotice(fmt.Sprintf("open dashboard failed: %v", err))
+		return
+	}
+	m.ui.set(cmd)
+	go func() {
+		defer stdout.Close()
+		scanner := bufio.NewScanner(stdout)
+		if scanner.Scan() {
+			if target := menubar.JobWizardURL(scanner.Text()); target != "" {
+				if err := openPath(target); err != nil {
+					m.setNotice(fmt.Sprintf("open dashboard failed: %v", err))
+				}
+			}
+		}
+		_, _ = io.Copy(io.Discard, stdout)
+	}()
+}
+
+// applyUpdateNotice renders the subtle update row from the saved latest tag.
+func (m *appMenu) applyUpdateNotice() {
+	m.prefsMu.Lock()
+	latest := m.prefs.LatestTag
+	m.prefsMu.Unlock()
+	notice, pageURL := menubar.UpdateNotice(version, latest)
+	m.updateMu.Lock()
+	m.updateURL = pageURL
+	m.updateMu.Unlock()
+	if notice == "" {
+		m.updateItem.SetTitle("")
+		m.updateItem.Hide()
+		return
+	}
+	m.updateItem.SetTitle(notice)
+	m.updateItem.Show()
+}
+
+// toggleCheckForUpdates flips the opt-out preference and persists it.
+func (m *appMenu) toggleCheckForUpdates() {
+	m.prefsMu.Lock()
+	m.prefs.CheckForUpdates = !m.prefs.CheckForUpdates
+	prefs := m.prefs
+	path := m.prefsPath
+	m.prefsMu.Unlock()
+
+	if prefs.CheckForUpdates {
+		m.checkUpdatesItem.Check()
+	} else {
+		m.checkUpdatesItem.Uncheck()
+		m.updateMu.Lock()
+		m.updateURL = ""
+		m.updateMu.Unlock()
+		m.updateItem.Hide()
+	}
+	if path != "" {
+		if err := menubar.SavePrefs(path, prefs); err != nil {
+			log.Printf("save menubar prefs failed: %v", err)
+		}
+	}
+	if prefs.CheckForUpdates {
+		go m.checkForUpdate(true)
+	}
+}
+
+// checkForUpdate checks GitHub Releases in the background, silently ignoring
+// network failures. The result is cached so it only checks once a day unless
+// forced by the user turning the preference back on.
+func (m *appMenu) checkForUpdate(force bool) {
+	m.prefsMu.Lock()
+	prefs := m.prefs
+	path := m.prefsPath
+	m.prefsMu.Unlock()
+	if path == "" || !prefs.CheckForUpdates {
+		return
+	}
+	now := time.Now()
+	if !force && !menubar.UpdateCheckDue(prefs.LastUpdateCheck, now, menubar.UpdateCheckInterval) {
+		return
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	tag, err := menubar.FetchLatestReleaseTag(client, menubar.LatestReleaseEndpoint)
+
+	m.prefsMu.Lock()
+	m.prefs.LastUpdateCheck = now
+	if err == nil {
+		m.prefs.LatestTag = tag
+	}
+	updated := m.prefs
+	m.prefsMu.Unlock()
+	if saveErr := menubar.SavePrefs(path, updated); saveErr != nil {
+		log.Printf("save menubar prefs failed: %v", saveErr)
+	}
+	if err != nil {
+		return
+	}
+	m.applyUpdateNotice()
+}
+
+// openUpdate opens the release page for the available update.
+func (m *appMenu) openUpdate() {
+	m.updateMu.Lock()
+	target := m.updateURL
+	m.updateMu.Unlock()
+	if target == "" {
+		return
+	}
+	m.clearNotice()
+	if err := openPath(target); err != nil {
+		m.setNotice(fmt.Sprintf("open release page failed: %v", err))
+	}
+}
+
+// toggleLaunchAtLogin writes or removes this app's own LaunchAgent. It is
+// separate from the daemon's, so toggling it never disables sftpsyncd.
+func (m *appMenu) toggleLaunchAtLogin() {
+	m.clearNotice()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		m.setNotice(fmt.Sprintf("launch at login failed: %v", err))
+		return
+	}
+	plist := menubar.LaunchAgentPlistPath(home)
+	if menubar.LaunchAtLoginEnabled(plist) {
+		_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d", os.Getuid()), plist).Run()
+		if err := os.Remove(plist); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.setNotice(fmt.Sprintf("disable launch at login failed: %v", err))
+		}
+	} else if err := installLaunchAgent(plist); err != nil {
+		m.setNotice(fmt.Sprintf("enable launch at login failed: %v", err))
+	}
+	if menubar.LaunchAtLoginEnabled(plist) {
+		m.launchAtLoginItem.Check()
+	} else {
+		m.launchAtLoginItem.Uncheck()
+	}
+}
+
+func installLaunchAgent(plist string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(plist, []byte(menubar.LaunchAgentPlist(exe)), 0o644)
 }
 
 // menuEvent binds one clickable menu row to the action it runs.
@@ -396,10 +695,17 @@ func slotAction(ch <-chan struct{}, slot *jobSlot, act func(daemon.JobResponse) 
 func (m *appMenu) menuEvents(r *refresher, client *apiclient.Client, mgr *DaemonManager) []menuEvent {
 	events := []menuEvent{
 		immediate(m.addItem.ClickedCh, func() { m.add(client, r) }),
+		immediate(m.addWizardItem.ClickedCh, m.openWizard),
+		immediate(m.dashboardItem.ClickedCh, m.openDashboard),
+		immediate(m.prevPageItem.ClickedCh, func() { m.stepPage(-1, r) }),
+		immediate(m.nextPageItem.ClickedCh, func() { m.stepPage(1, r) }),
 		immediate(m.stopAllItem.ClickedCh, func() { handleStopAll(client, r) }),
 		immediate(m.refreshItem.ClickedCh, r.now),
 		immediate(m.notificationsItem.ClickedCh, m.toggleNotifications),
-		immediate(m.quitItem.ClickedCh, systray.Quit),
+		immediate(m.checkUpdatesItem.ClickedCh, m.toggleCheckForUpdates),
+		immediate(m.launchAtLoginItem.ClickedCh, m.toggleLaunchAtLogin),
+		immediate(m.updateItem.ClickedCh, m.openUpdate),
+		immediate(m.quitItem.ClickedCh, func() { m.ui.stop(); systray.Quit() }),
 		immediate(m.openLogItem.ClickedCh, m.openLog),
 		immediate(m.startDaemonItem.ClickedCh, func() {
 			m.clearNotice()
