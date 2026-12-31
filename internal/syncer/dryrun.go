@@ -121,6 +121,10 @@ func (d *DryRunner) DryRun(ctx context.Context, cfg *config.Config) DryRunResult
 	return result
 }
 
+// AvailableBytes reports the free space available to unprivileged users on the
+// filesystem holding dir, and whether it could be determined.
+func AvailableBytes(dir string) (uint64, bool) { return availableBytes(dir) }
+
 // checkDestinationWritable finds the nearest existing ancestor without creating
 // or modifying anything.
 func checkDestinationWritable(path string) (probeDir string, writable bool, err error) {
