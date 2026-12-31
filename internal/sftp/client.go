@@ -15,6 +15,7 @@ import (
 
 	"github.com/pkg/sftp"
 	"github.com/r1chjames/sftp-sync/internal/config"
+	"github.com/r1chjames/sftp-sync/internal/secrets"
 	"github.com/r1chjames/sftp-sync/internal/verify"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -473,8 +474,12 @@ func (c *Client) authMethods(keyPath string) ([]ssh.AuthMethod, func(), error) {
 	var methods []ssh.AuthMethod
 	cleanup := func() {}
 
-	if c.cfg.SFTP.Password != "" {
-		methods = append(methods, ssh.Password(c.cfg.SFTP.Password))
+	password, err := c.resolvePassword()
+	if err != nil {
+		return nil, cleanup, fmt.Errorf("password: %w", err)
+	}
+	if password != "" {
+		methods = append(methods, ssh.Password(password))
 	}
 
 	if keyPath != "" {
@@ -484,7 +489,21 @@ func (c *Client) authMethods(keyPath string) ([]ssh.AuthMethod, func(), error) {
 		}
 		signer, err := ssh.ParsePrivateKey(key)
 		if err != nil {
-			return nil, cleanup, fmt.Errorf("parse private key: %w", err)
+			var missing *ssh.PassphraseMissingError
+			if !errors.As(err, &missing) {
+				return nil, cleanup, fmt.Errorf("parse private key: %w", err)
+			}
+			passphrase, resolveErr := c.resolvePassphrase()
+			if resolveErr != nil {
+				return nil, cleanup, fmt.Errorf("resolve key passphrase: %w", resolveErr)
+			}
+			if passphrase == "" {
+				return nil, cleanup, fmt.Errorf("encrypted private key %s requires a passphrase; set sftp.passphrase_file or sftp.passphrase_keychain, or add the key to ssh-agent", keyPath)
+			}
+			signer, err = ssh.ParsePrivateKeyWithPassphrase(key, []byte(passphrase))
+			if err != nil {
+				return nil, cleanup, fmt.Errorf("parse private key with passphrase: %w", err)
+			}
 		}
 		methods = append(methods, ssh.PublicKeys(signer))
 	}
@@ -503,6 +522,45 @@ func (c *Client) authMethods(keyPath string) ([]ssh.AuthMethod, func(), error) {
 		return nil, nil, fmt.Errorf("no auth method available: set sftp.password, sftp.key_path, or ensure ssh-agent is running (SSH_AUTH_SOCK)")
 	}
 	return methods, cleanup, nil
+}
+
+func (c *Client) resolvePassword() (string, error) {
+	if c.cfg.SFTP.Password != "" {
+		return c.cfg.SFTP.Password, nil
+	}
+	if file := c.cfg.SFTP.PasswordFile; file != "" {
+		password, err := secrets.ReadFileSecret(config.ExpandHome(file))
+		if err != nil {
+			return "", fmt.Errorf("read password file: %w", err)
+		}
+		return password, nil
+	}
+	if ref := c.cfg.SFTP.PasswordKeychain; ref != "" {
+		password, err := secrets.LookupKeychain(ref)
+		if err != nil {
+			return "", fmt.Errorf("lookup password keychain: %w", err)
+		}
+		return password, nil
+	}
+	return "", nil
+}
+
+func (c *Client) resolvePassphrase() (string, error) {
+	if file := c.cfg.SFTP.PassphraseFile; file != "" {
+		passphrase, err := secrets.ReadFileSecret(config.ExpandHome(file))
+		if err != nil {
+			return "", fmt.Errorf("read passphrase file: %w", err)
+		}
+		return passphrase, nil
+	}
+	if ref := c.cfg.SFTP.PassphraseKeychain; ref != "" {
+		passphrase, err := secrets.LookupKeychain(ref)
+		if err != nil {
+			return "", fmt.Errorf("lookup passphrase keychain: %w", err)
+		}
+		return passphrase, nil
+	}
+	return "", nil
 }
 
 func (c *Client) hostKeyCallback() (ssh.HostKeyCallback, error) {

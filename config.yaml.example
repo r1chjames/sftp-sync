@@ -6,9 +6,15 @@ sftp:
   port: 22
   user: myuser
 
-  # Authentication — use one of: password, key_path, or leave both blank to use ssh-agent.
+  # Authentication — choose one password source, an optional key, or use ssh-agent.
+  # ${ENV_VAR} in password, password_file, and passphrase_file expands from the
+  # environment; an unset variable is an error. Never commit plaintext secrets.
+  # password: "${SFTP_PASSWORD}"
+  # password_file: ~/.config/sftpsync/password        # trailing newline is ignored
+  # password_keychain: sftpsync/photos                 # service/account (macOS Keychain or Linux Secret Service)
   # key_path: ~/.ssh/id_rsa
-  # password: secret
+  # passphrase_file: ~/.config/sftpsync/passphrase
+  # passphrase_keychain: sftpsync/photos-key
 
   remote_path: /photos
 
