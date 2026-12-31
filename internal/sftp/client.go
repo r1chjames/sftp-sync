@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,13 @@ import (
 // it is moved into place. Cleanup code matches this prefix, so the two must not
 // drift apart.
 const StagingPrefix = ".sftpsync-"
+
+type connectionTarget struct {
+	Host    string
+	Port    int
+	User    string
+	KeyPath string
+}
 
 // RemoteFile represents a file discovered on the SFTP server.
 type RemoteFile struct {
@@ -55,6 +64,40 @@ func New(cfg *config.Config) *Client {
 	return &Client{cfg: cfg}
 }
 
+func (c *Client) resolveTarget() (connectionTarget, error) {
+	target := connectionTarget{
+		Host:    c.cfg.SFTP.Host,
+		Port:    c.cfg.SFTP.Port,
+		User:    c.cfg.SFTP.User,
+		KeyPath: c.cfg.SFTP.KeyPath,
+	}
+
+	values, err := ResolveSSHConfig(target.Host)
+	if err != nil {
+		return connectionTarget{}, fmt.Errorf("ssh config: %w", err)
+	}
+	if values.HostName != "" {
+		target.Host = values.HostName
+	}
+	if values.Port != 0 && (target.Port == 0 || target.Port == 22) {
+		target.Port = values.Port
+	}
+	if values.User != "" && target.User == "" {
+		target.User = values.User
+	}
+	if target.KeyPath == "" {
+		for _, path := range values.IdentityFiles {
+			info, err := os.Stat(path)
+			if err == nil && !info.IsDir() {
+				target.KeyPath = path
+				break
+			}
+		}
+	}
+
+	return target, nil
+}
+
 // Connect establishes the SSH and SFTP connections. Safe to call if already
 // connected — it will close the existing connection first.
 func (c *Client) Connect() error {
@@ -70,9 +113,17 @@ func (c *Client) Connect() error {
 func (c *Client) connectLocked() error {
 	c.closeLocked()
 
-	authMethods, err := c.authMethods()
+	target, err := c.resolveTarget()
+	if err != nil {
+		return err
+	}
+
+	authMethods, cleanupAuth, err := c.authMethods(target.KeyPath)
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
+	}
+	if cleanupAuth != nil {
+		defer cleanupAuth()
 	}
 
 	hostKey, err := c.hostKeyCallback()
@@ -81,13 +132,13 @@ func (c *Client) connectLocked() error {
 	}
 
 	sshCfg := &ssh.ClientConfig{
-		User:            c.cfg.SFTP.User,
+		User:            target.User,
 		Auth:            authMethods,
 		HostKeyCallback: hostKey,
 		Timeout:         30 * time.Second,
 	}
 
-	addr := fmt.Sprintf("%s:%d", c.cfg.SFTP.Host, c.cfg.SFTP.Port)
+	addr := fmt.Sprintf("%s:%d", target.Host, target.Port)
 	conn, err := ssh.Dial("tcp", addr, sshCfg)
 	if err != nil {
 		return fmt.Errorf("ssh dial %s: %w", addr, err)
@@ -418,21 +469,22 @@ func copyWithProgress(dst io.Writer, src io.Reader, progress func(copied int64) 
 	return io.Copy(pw, src)
 }
 
-func (c *Client) authMethods() ([]ssh.AuthMethod, error) {
+func (c *Client) authMethods(keyPath string) ([]ssh.AuthMethod, func(), error) {
 	var methods []ssh.AuthMethod
+	cleanup := func() {}
 
 	if c.cfg.SFTP.Password != "" {
 		methods = append(methods, ssh.Password(c.cfg.SFTP.Password))
 	}
 
-	if c.cfg.SFTP.KeyPath != "" {
-		key, err := os.ReadFile(c.cfg.SFTP.KeyPath)
+	if keyPath != "" {
+		key, err := os.ReadFile(keyPath)
 		if err != nil {
-			return nil, fmt.Errorf("read key file: %w", err)
+			return nil, cleanup, fmt.Errorf("read key file: %w", err)
 		}
 		signer, err := ssh.ParsePrivateKey(key)
 		if err != nil {
-			return nil, fmt.Errorf("parse private key: %w", err)
+			return nil, cleanup, fmt.Errorf("parse private key: %w", err)
 		}
 		methods = append(methods, ssh.PublicKeys(signer))
 	}
@@ -442,13 +494,15 @@ func (c *Client) authMethods() ([]ssh.AuthMethod, error) {
 		conn, err := net.Dial("unix", sock)
 		if err == nil {
 			methods = append(methods, ssh.PublicKeysCallback(agent.NewClient(conn).Signers))
+			cleanup = func() { conn.Close() }
 		}
 	}
 
 	if len(methods) == 0 {
-		return nil, fmt.Errorf("no auth method available: set sftp.password, sftp.key_path, or ensure ssh-agent is running (SSH_AUTH_SOCK)")
+		cleanup()
+		return nil, nil, fmt.Errorf("no auth method available: set sftp.password, sftp.key_path, or ensure ssh-agent is running (SSH_AUTH_SOCK)")
 	}
-	return methods, nil
+	return methods, cleanup, nil
 }
 
 func (c *Client) hostKeyCallback() (ssh.HostKeyCallback, error) {
@@ -462,5 +516,45 @@ func (c *Client) hostKeyCallback() (ssh.HostKeyCallback, error) {
 	if err != nil {
 		return nil, fmt.Errorf("loading known_hosts (%s): %w — add the host first with `ssh-keyscan`", knownHostsPath, err)
 	}
-	return cb, nil
+	return wrapHostKeyCallback(cb), nil
+}
+
+func wrapHostKeyCallback(cb ssh.HostKeyCallback) ssh.HostKeyCallback {
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		err := cb(hostname, remote, key)
+		if err == nil {
+			return nil
+		}
+
+		var keyErr *knownhosts.KeyError
+		if !errors.As(err, &keyErr) {
+			return err
+		}
+
+		host, port := hostname, 0
+		if h, p, splitErr := net.SplitHostPort(hostname); splitErr == nil {
+			host = h
+			port, _ = strconv.Atoi(p)
+		} else if remote != nil {
+			if h, p, splitErr := net.SplitHostPort(remote.String()); splitErr == nil {
+				host = h
+				port, _ = strconv.Atoi(p)
+			}
+		}
+
+		fingerprint := ssh.FingerprintSHA256(key)
+		if len(keyErr.Want) == 0 {
+			command := fmt.Sprintf("ssh-keyscan %s >> ~/.ssh/known_hosts", host)
+			if port != 0 && port != 22 {
+				command = fmt.Sprintf("ssh-keyscan -p %d %s >> ~/.ssh/known_hosts", port, host)
+			}
+			return fmt.Errorf("unknown host key for %s (%s, %s); verify this fingerprint out-of-band, then trust it with: %s", host, key.Type(), fingerprint, command)
+		}
+
+		var expected []string
+		for _, want := range keyErr.Want {
+			expected = append(expected, fmt.Sprintf("%s:%d (%s %s)", want.Filename, want.Line, want.Key.Type(), ssh.FingerprintSHA256(want.Key)))
+		}
+		return fmt.Errorf("host key MISMATCH for %s (%s, presented %s); expected %s; warning: possible MITM attack", host, key.Type(), fingerprint, strings.Join(expected, ", "))
+	}
 }
