@@ -290,6 +290,7 @@ The daemon stores all runtime state under `~/.local/share/sftpsync/`:
 | `registry.json` | Persisted list of jobs (restored on startup) |
 | `jobs/<id>.json` | Per-job sync manifest |
 | `daemon.sock` | Unix socket (present only while daemon is running) |
+| `sftpsyncd.log` | Daemon stdout/stderr for the macOS LaunchAgent and `sftpsyncbar`; rotated to `sftpsyncd.log.1` at 10 MiB when started by `sftpsyncbar` |
 
 ## Running as a service
 
@@ -376,8 +377,10 @@ than only being logged, alongside the daemon's latest sync error. Failures that
 belong to no single job, such as a config file that could not be added or a
 daemon that would not start, are shown at the top of the menu.
 
-`Open Daemon Log` opens `~/.local/share/sftpsync/sftpsyncd.log`, which is where
-the daemon's output goes when the menu-bar app starts it.
+`Open Daemon Log` opens `~/.local/share/sftpsync/sftpsyncd.log`, the canonical
+daemon log used both when the menu-bar app starts the daemon and by the macOS
+LaunchAgent installed by `install.sh`. When `sftpsyncbar` starts the daemon it
+rotates an existing log of 10 MiB or more to `sftpsyncd.log.1`.
 
 The destination directory comes from the daemon's `local_path` field in the job
 list response, so the app never reads or parses the config file itself, and the

@@ -2,6 +2,8 @@ LABEL       = com.r1chjames.sftpsyncd
 INSTALL_DIR = /usr/local/bin
 PLIST_DIR   = $(HOME)/Library/LaunchAgents
 PLIST_FILE  = $(PLIST_DIR)/$(LABEL).plist
+LOG_DIR     = $(HOME)/.local/share/sftpsync
+LOG_FILE    = $(LOG_DIR)/sftpsyncd.log
 
 .PHONY: build install uninstall
 
@@ -12,7 +14,7 @@ build:
 install: build
 	sudo install -m 755 sftpsyncd $(INSTALL_DIR)/sftpsyncd
 	sudo install -m 755 sftpsync  $(INSTALL_DIR)/sftpsync
-	mkdir -p $(PLIST_DIR)
+	mkdir -p $(PLIST_DIR) $(LOG_DIR)
 	@printf '<?xml version="1.0" encoding="UTF-8"?>\n\
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"\n\
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n\
@@ -29,9 +31,9 @@ install: build
     <key>KeepAlive</key>\n\
     <true/>\n\
     <key>StandardOutPath</key>\n\
-    <string>/tmp/sftpsyncd.log</string>\n\
+    <string>$(LOG_FILE)</string>\n\
     <key>StandardErrorPath</key>\n\
-    <string>/tmp/sftpsyncd.err</string>\n\
+    <string>$(LOG_FILE)</string>\n\
 </dict>\n\
 </plist>\n' > $(PLIST_FILE)
 	launchctl bootstrap gui/$$(id -u) $(PLIST_FILE)

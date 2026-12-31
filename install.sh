@@ -262,6 +262,9 @@ if [ "$OS" = "darwin" ]; then
   else
     echo "Installing LaunchAgent..."
     mkdir -p "$PLIST_DIR"
+    LOG_DIR="$HOME/.local/share/sftpsync"
+    LOG_FILE="$LOG_DIR/sftpsyncd.log"
+    mkdir -p "$LOG_DIR"
     cat > "$PLIST_FILE" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -279,9 +282,9 @@ if [ "$OS" = "darwin" ]; then
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/tmp/sftpsyncd.log</string>
+    <string>$LOG_FILE</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/sftpsyncd.err</string>
+    <string>$LOG_FILE</string>
 </dict>
 </plist>
 EOF
