@@ -84,6 +84,7 @@ func (d *Daemon) AddJob(configPath string) (*Job, error) {
 
 	job := &Job{
 		ID:         id,
+		Name:       cfg.Name,
 		ConfigPath: configPath,
 		AddedAt:    time.Now(),
 		LocalPath:  cfg.LocalPath,
@@ -151,6 +152,7 @@ type registryFile struct {
 
 type registryEntry struct {
 	ID         string    `json:"id"`
+	Name       string    `json:"name,omitempty"`
 	ConfigPath string    `json:"config_path"`
 	AddedAt    time.Time `json:"added_at"`
 
@@ -167,6 +169,7 @@ func newRegistryEntries(jobs []*Job) []registryEntry {
 	for _, j := range sorted {
 		entries = append(entries, registryEntry{
 			ID:         j.ID,
+			Name:       j.Name,
 			ConfigPath: j.ConfigPath,
 			AddedAt:    j.AddedAt,
 			Paused:     j.syncer != nil && j.syncer.IsPaused(),
@@ -219,8 +222,13 @@ func (d *Daemon) loadRegistry() error {
 			continue
 		}
 
+		name := cfg.Name
+		if name == "" {
+			name = entry.Name
+		}
 		d.jobs[entry.ID] = &Job{
 			ID:         entry.ID,
+			Name:       name,
 			ConfigPath: entry.ConfigPath,
 			AddedAt:    entry.AddedAt,
 			LocalPath:  cfg.LocalPath,

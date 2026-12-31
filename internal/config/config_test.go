@@ -73,6 +73,37 @@ func TestLoadDefaultsInterval(t *testing.T) {
 	}
 }
 
+func TestLoadName(t *testing.T) {
+	tests := []struct {
+		name     string
+		line     string
+		wantName string
+	}{
+		{name: "absent"},
+		{name: "set", line: "name: Sony A7IV\n", wantName: "Sony A7IV"},
+		{name: "trimmed", line: "name: \"  Sony A7IV  \"\n", wantName: "Sony A7IV"},
+		{name: "whitespace only", line: "name: \"   \"\n", wantName: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			contents := tt.line + "sftp:\n  host: example.com\n  user: test\n  remote_path: /photos\nlocal_path: /tmp/sync\n"
+			if err := os.WriteFile(path, []byte(contents), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Name != tt.wantName {
+				t.Fatalf("name = %q, want %q", cfg.Name, tt.wantName)
+			}
+		})
+	}
+}
+
 func TestValidate_FolderStructure(t *testing.T) {
 	tests := []struct {
 		name          string

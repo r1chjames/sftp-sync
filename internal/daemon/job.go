@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/r1chjames/sftp-sync/internal/syncer"
@@ -19,7 +21,10 @@ type jobSyncer interface {
 
 // Job represents a managed sync job.
 type Job struct {
-	ID         string    `json:"id"`
+	ID string `json:"id"`
+	// Name is the optional human-readable label from the job's config. Empty
+	// when unset; clients fall back to DisplayName.
+	Name       string    `json:"name,omitempty"`
 	ConfigPath string    `json:"config_path"`
 	AddedAt    time.Time `json:"added_at"`
 	// LocalPath is the configured destination directory, read from the config
@@ -32,10 +37,39 @@ type Job struct {
 // JobResponse is the JSON-serialisable representation of a Job including live status.
 type JobResponse struct {
 	ID         string         `json:"id"`
+	Name       string         `json:"name,omitempty"`
 	ConfigPath string         `json:"config_path"`
 	AddedAt    time.Time      `json:"added_at"`
 	LocalPath  string         `json:"local_path,omitempty"`
 	Status     StatusResponse `json:"status"`
+}
+
+// DisplayName returns the job's configured name, falling back to the config
+// filename stem and then the job ID when no name was set.
+func (j *Job) DisplayName() string {
+	if j.Name != "" {
+		return j.Name
+	}
+	return displayName(j.ConfigPath, j.ID)
+}
+
+// DisplayName returns the job's configured name, falling back to the config
+// filename stem and then the job ID when no name was set.
+func (r JobResponse) DisplayName() string {
+	if r.Name != "" {
+		return r.Name
+	}
+	return displayName(r.ConfigPath, r.ID)
+}
+
+func displayName(configPath, id string) string {
+	if configPath != "" {
+		base := filepath.Base(configPath)
+		if stem := strings.TrimSuffix(base, filepath.Ext(base)); stem != "" {
+			return stem
+		}
+	}
+	return id
 }
 
 // StatusResponse mirrors syncer.SyncStatus for JSON serialisation.
@@ -90,6 +124,7 @@ func (j *Job) toResponse() JobResponse {
 	}
 	return JobResponse{
 		ID:         j.ID,
+		Name:       j.DisplayName(),
 		ConfigPath: j.ConfigPath,
 		AddedAt:    j.AddedAt,
 		LocalPath:  j.LocalPath,

@@ -80,6 +80,38 @@ func TestActiveRefreshIntervalMeetsStalenessBound(t *testing.T) {
 	}
 }
 
+func TestJobSlotViewUsesConfiguredName(t *testing.T) {
+	j := daemon.JobResponse{
+		ID:         "abc12345",
+		Name:       "Sony A7IV",
+		ConfigPath: "/home/me/photos.yaml",
+		Status:     daemon.StatusResponse{Phase: "idle"},
+	}
+	view := JobSlotView(j, "")
+	if view.Header != "● Sony A7IV" {
+		t.Fatalf("header = %q, want %q", view.Header, "● Sony A7IV")
+	}
+}
+
+func TestJobSlotViewFallsBackToConfigStemThenID(t *testing.T) {
+	withPath := daemon.JobResponse{
+		ID:         "abc12345",
+		ConfigPath: "/home/me/photos.yaml",
+		Status:     daemon.StatusResponse{Phase: "idle"},
+	}
+	if got := JobSlotView(withPath, "").Header; got != "● photos" {
+		t.Fatalf("header = %q, want %q", got, "● photos")
+	}
+
+	withoutPath := daemon.JobResponse{
+		ID:     "abc12345",
+		Status: daemon.StatusResponse{Phase: "idle"},
+	}
+	if got := JobSlotView(withoutPath, "").Header; got != "● abc12345" {
+		t.Fatalf("header = %q, want %q", got, "● abc12345")
+	}
+}
+
 func TestJobSlotViewWithoutABatchYet(t *testing.T) {
 	view := JobSlotView(job("photos", daemon.StatusResponse{Phase: "idle", FilesTotal: 3}), "")
 

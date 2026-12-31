@@ -65,6 +65,36 @@ func TestJobToResponseWithoutLastError(t *testing.T) {
 	}
 }
 
+func TestJobToResponseName(t *testing.T) {
+	tests := []struct {
+		name       string
+		jobName    string
+		configPath string
+		want       string
+	}{
+		{name: "configured name", jobName: "Sony A7IV", configPath: "/tmp/photos.yaml", want: "Sony A7IV"},
+		{name: "falls back to config stem", configPath: "/home/me/photos.yaml", want: "photos"},
+		{name: "falls back to job ID", want: "abc12345"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &Job{
+				ID:         "abc12345",
+				Name:       tt.jobName,
+				ConfigPath: tt.configPath,
+				syncer:     &stubJobSyncer{status: syncer.SyncStatus{Phase: syncer.PhaseIdle}},
+			}
+			if got := job.DisplayName(); got != tt.want {
+				t.Fatalf("DisplayName() = %q, want %q", got, tt.want)
+			}
+			if got := job.toResponse().Name; got != tt.want {
+				t.Fatalf("toResponse().Name = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestJobToResponseConvertsLastErrorAtBoundary(t *testing.T) {
 	startedAt := time.Date(2024, 6, 15, 12, 5, 0, 0, time.UTC)
 	lastSuccess := startedAt.Add(-time.Hour)
