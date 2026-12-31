@@ -2,6 +2,7 @@ package apiclient
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -236,6 +237,99 @@ func TestJobControlDaemonError(t *testing.T) {
 	}
 }
 
+func TestReloadJobSuccess(t *testing.T) {
+	var gotPath, gotMethod string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod = r.URL.Path, r.Method
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"id":"abc12345","name":"Photos","status":{"phase":"idle"}}`))
+	})
+
+	job, err := c.ReloadJob("abc12345")
+	if err != nil {
+		t.Fatalf("ReloadJob: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/jobs/abc12345/reload" {
+		t.Fatalf("request = %s %s, want POST /jobs/abc12345/reload", gotMethod, gotPath)
+	}
+	if job.ID != "abc12345" || job.Name != "Photos" || job.Status.Phase != "idle" {
+		t.Fatalf("job = %+v", job)
+	}
+}
+
+func TestReloadJobErrors(t *testing.T) {
+	notFound := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "job abc12345 not found", http.StatusNotFound)
+	})
+	if _, err := notFound.ReloadJob("abc12345"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("not found error = %v", err)
+	}
+
+	invalid := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "invalid config: sftp.host is required", http.StatusBadRequest)
+	})
+	if _, err := invalid.ReloadJob("abc12345"); err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("invalid config error = %v", err)
+	}
+
+	unexpected := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		w.Write([]byte(`{"id":"abc12345"}`))
+	})
+	if _, err := unexpected.ReloadJob("abc12345"); err == nil {
+		t.Fatal("ReloadJob accepted a 202 response where 200 is required")
+	}
+}
+
+func TestUpdateJobConfigSuccess(t *testing.T) {
+	var gotPath, gotMethod, gotBody string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod = r.URL.Path, r.Method
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"id":"abc12345","name":"Updated","status":{"phase":"idle"}}`))
+	})
+
+	job, err := c.UpdateJobConfig("abc12345", []byte("name: Updated\n"))
+	if err != nil {
+		t.Fatalf("UpdateJobConfig: %v", err)
+	}
+	if gotMethod != http.MethodPut || gotPath != "/jobs/abc12345/config" {
+		t.Fatalf("request = %s %s, want PUT /jobs/abc12345/config", gotMethod, gotPath)
+	}
+	if gotBody != "name: Updated\n" {
+		t.Fatalf("body = %q", gotBody)
+	}
+	if job.ID != "abc12345" || job.Name != "Updated" {
+		t.Fatalf("job = %+v", job)
+	}
+}
+
+func TestUpdateJobConfigErrors(t *testing.T) {
+	notFound := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "job abc12345 not found", http.StatusNotFound)
+	})
+	if _, err := notFound.UpdateJobConfig("abc12345", []byte("name: x\n")); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("not found error = %v", err)
+	}
+
+	invalid := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "invalid config: sftp.host is required", http.StatusBadRequest)
+	})
+	if _, err := invalid.UpdateJobConfig("abc12345", []byte("bad")); err == nil || !strings.Contains(err.Error(), "invalid config") {
+		t.Fatalf("invalid config error = %v", err)
+	}
+
+	unexpected := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":"abc12345"}`))
+	})
+	if _, err := unexpected.UpdateJobConfig("abc12345", []byte("name: x\n")); err == nil {
+		t.Fatal("UpdateJobConfig accepted a 201 response where 200 is required")
+	}
+}
+
 func TestJobControlRejectsUnexpectedSuccessCode(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -267,6 +361,8 @@ func TestTransportErrorFromControlMethods(t *testing.T) {
 		func() error { _, err := c.SyncJob("abc12345"); return err },
 		func() error { _, err := c.PauseJob("abc12345"); return err },
 		func() error { _, err := c.ResumeJob("abc12345"); return err },
+		func() error { _, err := c.ReloadJob("abc12345"); return err },
+		func() error { _, err := c.UpdateJobConfig("abc12345", []byte("name: x\n")); return err },
 		func() error { return c.Shutdown() },
 		func() error { return c.Ping() },
 	} {

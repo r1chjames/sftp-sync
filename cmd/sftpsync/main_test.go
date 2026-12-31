@@ -104,6 +104,14 @@ func (f *fakeClient) ResumeJob(id string) (daemon.JobResponse, error) {
 	return daemon.JobResponse{ID: id, Status: daemon.StatusResponse{Phase: "scanning"}}, nil
 }
 
+func (f *fakeClient) ReloadJob(id string) (daemon.JobResponse, error) {
+	f.record("reload", id)
+	if f.err != nil {
+		return daemon.JobResponse{}, f.err
+	}
+	return daemon.JobResponse{ID: id, Status: daemon.StatusResponse{Phase: "idle"}}, nil
+}
+
 func (f *fakeClient) Shutdown() error {
 	f.record("stop", "")
 	return f.err
@@ -127,6 +135,7 @@ func TestRunRejectsMissingArguments(t *testing.T) {
 		{"sync", "usage: sftpsync sync <id>"},
 		{"pause", "usage: sftpsync pause <id>"},
 		{"resume", "usage: sftpsync resume <id>"},
+		{"reload", "usage: sftpsync reload <id>"},
 	}
 
 	for _, tt := range tests {
@@ -187,6 +196,36 @@ func TestRunControlCommands(t *testing.T) {
 				t.Fatalf("calls = %v, last ID = %q", c.calls, c.lastID)
 			}
 		})
+	}
+}
+
+func TestRunReloadCommand(t *testing.T) {
+	c := &fakeClient{}
+	code, stdout, stderr := runCLI(t, c, "reload", "abc12345")
+
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if stdout != "reloaded job abc12345\n" {
+		t.Fatalf("stdout = %q, want %q", stdout, "reloaded job abc12345\n")
+	}
+	if len(c.calls) != 1 || c.calls[0] != "reload" || c.lastID != "abc12345" {
+		t.Fatalf("calls = %v, last ID = %q", c.calls, c.lastID)
+	}
+}
+
+func TestRunReloadFailure(t *testing.T) {
+	c := &fakeClient{err: errors.New("invalid config: sftp.host is required")}
+	code, stdout, stderr := runCLI(t, c, "reload", "abc12345")
+
+	if code != exitFailure {
+		t.Fatalf("exit code = %d, want %d", code, exitFailure)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want no output", stdout)
+	}
+	if !strings.Contains(stderr, "invalid config") {
+		t.Fatalf("stderr = %q, want the config error", stderr)
 	}
 }
 

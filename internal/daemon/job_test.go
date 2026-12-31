@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -11,8 +12,14 @@ import (
 // stubJobSyncer records control actions and lets tests publish an arbitrary
 // status, so handlers can be exercised without SFTP.
 type stubJobSyncer struct {
-	status  syncer.SyncStatus
-	actions []string
+	status   syncer.SyncStatus
+	actions  []string
+	startErr error
+}
+
+func (s *stubJobSyncer) Start(context.Context) error {
+	s.actions = append(s.actions, "start")
+	return s.startErr
 }
 
 func (s *stubJobSyncer) Status() syncer.SyncStatus { return s.status }
