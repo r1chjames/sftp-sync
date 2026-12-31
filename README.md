@@ -158,6 +158,33 @@ sync:
   group_sidecars: true
 ```
 
+### Include and exclude rules
+
+`sync.include` and `sync.exclude` filter remote files by their slash-separated
+path relative to `sftp.remote_path`. Patterns support `*` (any characters except
+`/`), `**` (zero or more path segments), `?` (one character except `/`) and
+`[...]` character classes. An invalid pattern fails config validation.
+
+```yaml
+sync:
+  include:
+    - "2025/**"
+  exclude:
+    - "@eaDir/**"
+    - "**/thumbnails/**"
+    - "._*"
+```
+
+Precedence is exact, evaluated in order:
+
+1. **exclude** — if the list is non-empty and any pattern matches, the file is skipped.
+2. **include** — if the list is non-empty and no pattern matches, the file is skipped.
+3. **extensions** — if the list is non-empty and the extension (case-insensitive) matches none, the file is skipped.
+4. Otherwise the file is eligible.
+
+Empty lists impose no restriction. Exclude wins even when include also matches,
+and a file must pass both include and extensions.
+
 You can have as many config files as you like — one per SFTP source — and submit them all to the same running daemon.
 
 ### Verifying files

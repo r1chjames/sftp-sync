@@ -1050,14 +1050,5 @@ func (s *Syncer) datePath(remotePath string, date time.Time) string {
 }
 
 func (s *Syncer) matchesFilter(path string) bool {
-	if len(s.cfg.Sync.Extensions) == 0 {
-		return true
-	}
-	ext := strings.ToLower(filepath.Ext(path))
-	for _, allowed := range s.cfg.Sync.Extensions {
-		if strings.ToLower(allowed) == ext {
-			return true
-		}
-	}
-	return false
+	return s.cfg.MatchesPath(path)
 }
