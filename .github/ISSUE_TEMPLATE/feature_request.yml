@@ -1,0 +1,60 @@
+name: Feature request
+description: Suggest an idea or improvement for sftpsync.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement. Describe the problem you are trying
+        to solve so it can be weighed against other work.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard or missing today? What are you trying to do?
+      placeholder: "When syncing ..., I want to ... but ..."
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: What would you like sftpsync to do? Include config keys, CLI flags, or UI behaviour if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways you tried or thought about, including workarounds.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of sftpsync does this relate to?
+      options:
+        - Core sync engine
+        - Safety and verification
+        - Photo organisation (EXIF, sidecars, collisions)
+        - Scheduling and filters
+        - SSH and credentials
+        - CLI (sftpsync)
+        - Local Web UI
+        - macOS menu-bar app (sftpsyncbar)
+        - Linux tray app (sftpsynctray)
+        - Installation, services, and packaging
+        - Documentation
+        - Other / not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I removed all secrets or plaintext passwords from this request.
+          required: true
