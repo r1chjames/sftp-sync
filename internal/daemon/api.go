@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -37,7 +37,7 @@ func (d *Daemon) ServeAPI() error {
 		srv.Shutdown(context.Background())
 	}()
 
-	log.Printf("API listening on %s", socketPath)
+	slog.Info("API listening", "socket", socketPath)
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
 	}
@@ -78,6 +78,7 @@ func (d *Daemon) jobControl(w http.ResponseWriter, r *http.Request, action strin
 	id := r.PathValue("id")
 	job, ok := d.GetJob(id)
 	if !ok {
+		slog.Warn("job not found", "job_id", id, "action", action)
 		http.Error(w, fmt.Sprintf("job %s not found", id), http.StatusNotFound)
 		return
 	}
@@ -101,6 +102,7 @@ func (d *Daemon) jobControl(w http.ResponseWriter, r *http.Request, action strin
 	// nothing and therefore needs no write.
 	if action != "sync" && job.syncer.IsPaused() != prevPaused {
 		if err := d.saveRegistry(); err != nil {
+			slog.Error("job state persist failed", "job_id", id, "job_name", job.Name, "action", action, "error", err)
 			// Roll the runtime state back so it cannot disagree with the
 			// registry, and report the failure instead of claiming success.
 			if prevPaused {
@@ -113,6 +115,7 @@ func (d *Daemon) jobControl(w http.ResponseWriter, r *http.Request, action strin
 		}
 	}
 
+	slog.Info("job control requested", "job_id", id, "job_name", job.Name, "action", action, "paused", job.syncer.IsPaused())
 	writeJSON(w, http.StatusAccepted, job.toResponse())
 }
 
@@ -140,6 +143,7 @@ func (d *Daemon) handleAddJob(w http.ResponseWriter, r *http.Request) {
 
 	job, err := d.AddJob(req.ConfigPath)
 	if err != nil {
+		slog.Warn("add job failed", "config_path", req.ConfigPath, "error", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -159,6 +163,7 @@ func (d *Daemon) handleGetJob(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleRemoveJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := d.RemoveJob(id); err != nil {
+		slog.Warn("remove job failed", "job_id", id, "error", err)
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
@@ -166,6 +171,7 @@ func (d *Daemon) handleRemoveJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	slog.Info("shutdown requested via API")
 	w.WriteHeader(http.StatusOK)
 	go d.Shutdown()
 }
@@ -174,6 +180,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
-		log.Printf("writeJSON: %v", err)
+		slog.Error("write JSON response failed", "error", err)
 	}
 }
