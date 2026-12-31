@@ -1,3 +1,5 @@
+import { buildWizardView } from "./wizard.js";
+
 const state = {
   csrfToken: null,
   jobs: [],
@@ -88,12 +90,42 @@ function removeAttr(node, name) {
   if (node && node.hasAttribute(name)) node.removeAttribute(name);
 }
 
+let pendingNextRoute = null;
+
+function safeNextRoute(value) {
+  if (typeof value !== "string") return null;
+  const next = value.trim();
+  if (!next.startsWith("/") || next.startsWith("//")) return null;
+  if (next.includes("://") || next.includes("\\")) return null;
+  if (/[\u0000-\u001f]/.test(next)) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(next)) return null;
+  return next;
+}
+
 function readAndClearToken() {
   const hash = location.hash;
   if (!hash.startsWith("#token=")) return null;
-  const token = decodeURIComponent(hash.slice("#token=".length));
+  const body = hash.slice(1);
+  const amp = body.indexOf("&");
+  const tokenPart = amp >= 0 ? body.slice(0, amp) : body;
+  const rest = amp >= 0 ? body.slice(amp + 1) : "";
+  let token = "";
+  try {
+    token = decodeURIComponent(tokenPart.slice("token=".length));
+  } catch {
+    token = tokenPart.slice("token=".length);
+  }
+  let next = null;
+  if (rest) {
+    try {
+      next = safeNextRoute(new URLSearchParams(rest).get("next"));
+    } catch {
+      next = null;
+    }
+  }
   history.replaceState(null, "", location.pathname + location.search);
-  return token;
+  pendingNextRoute = next;
+  return token || null;
 }
 
 function setDaemonStatus(text, kind) {
@@ -183,9 +215,18 @@ function setTitle(title, focus = false) {
   if (focus) titleEl.focus({ preventScroll: false });
 }
 
-async function apiFetch(method, path, body) {
-  const headers = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+async function apiFetch(method, path, body, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  let payload;
+  if (body !== undefined) {
+    if (options.raw) {
+      headers["Content-Type"] = options.contentType || "text/plain";
+      payload = body;
+    } else {
+      headers["Content-Type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
+  }
   if (method !== "GET" && method !== "HEAD" && state.csrfToken) {
     headers["X-CSRF-Token"] = state.csrfToken;
   }
@@ -194,7 +235,7 @@ async function apiFetch(method, path, body) {
     response = await fetch(path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: payload,
     });
   } catch (err) {
     showBanner("danger", "Cannot reach the sftpsync Web UI server. Retry the page.", {
@@ -1049,6 +1090,22 @@ function routeKeyFor(route) {
   return `${route.name}|${route.params.join("|")}|${JSON.stringify(route.query)}`;
 }
 
+function wizardContext() {
+  return {
+    apiFetch,
+    navigate(hashPath) {
+      const next = typeof hashPath === "string" && hashPath.startsWith("/") ? hashPath : "/";
+      location.hash = "#" + next;
+    },
+    mergeJob,
+    invalidateConfig(id) {
+      if (!id) return;
+      state.configCache.delete(id);
+      state.configLoading.delete(id);
+    },
+  };
+}
+
 function buildView(route) {
   switch (route.name) {
     case "dashboard":
@@ -1056,18 +1113,9 @@ function buildView(route) {
     case "job-detail":
       return buildDetailView(route.params[0]);
     case "edit-job":
-      return buildStubView(
-        "Edit Job",
-        "Editing job",
-        `The four-step edit wizard is planned for the next Web UI iteration (#56). For now edit the YAML config and reload the job.`,
-        route.params[0],
-      );
+      return buildWizardView({ mode: "edit", jobId: route.params[0] }, wizardContext());
     case "add-job":
-      return buildStubView(
-        "Add Job",
-        "Add a sync job",
-        "The four-step job wizard, connection test, and config save workflow are planned for the next Web UI iteration (#56). For now create a job from the terminal with `sftpsync init`.",
-      );
+      return buildWizardView({ mode: "add" }, wizardContext());
     case "activity":
       return buildStubView(
         "Activity / History",
@@ -1117,6 +1165,7 @@ function renderRoute() {
   const key = routeKeyFor(route);
   const changed = key !== state.routeKey;
   if (changed) {
+    if (state.view && typeof state.view.destroy === "function") state.view.destroy();
     state.routeKey = key;
     closeModal();
     state.view = buildView(route);
@@ -1158,6 +1207,7 @@ function afterViewBuilt(view, route) {
   if (view.name === "dashboard") {
     for (const job of state.jobs) ensureConfig(job.id);
   }
+  if (view.name === "wizard" && typeof view.activate === "function") view.activate();
   if (route.name === "logs" && route.query.job) {
     // Logs view is a stub until #57; keeping the parsed filter makes the link navigable.
   }
@@ -2045,6 +2095,9 @@ async function start() {
     const data = await response.json();
     state.csrfToken = data.csrf_token;
     setDaemonStatus("Connecting…");
+    const nextRoute = pendingNextRoute;
+    pendingNextRoute = null;
+    if (nextRoute) location.hash = "#" + nextRoute;
     renderRoute();
     connectLiveUpdates();
   } catch {

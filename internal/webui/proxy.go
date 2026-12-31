@@ -282,7 +282,32 @@ func (p *proxy) handleUpdateJobConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid config: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	p.forward(w, r, http.MethodPut, daemonPathJob(r.PathValue("id"))+"/config", data, "application/x-yaml")
+	id := r.PathValue("id")
+	merged := data
+	job, err := p.fetchJob(r.Context(), id)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	if job.ConfigPath != "" && filepath.IsAbs(job.ConfigPath) {
+		if existing, readErr := os.ReadFile(job.ConfigPath); readErr == nil {
+			preserved, mergeErr := preserveSecretRefs(data, existing)
+			if mergeErr != nil {
+				http.Error(w, "invalid config: "+mergeErr.Error(), http.StatusBadRequest)
+				return
+			}
+			if preserved != nil {
+				merged = preserved
+			}
+		}
+	}
+	if !bytes.Equal(merged, data) {
+		if _, err := validateTempConfig(merged); err != nil {
+			http.Error(w, "invalid config: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	p.forward(w, r, http.MethodPut, daemonPathJob(id)+"/config", merged, "application/x-yaml")
 }
 
 func rejectPlaintextPasswordYAML(data []byte) error {
@@ -296,6 +321,80 @@ func rejectPlaintextPasswordYAML(data []byte) error {
 	}
 	if raw.SFTP.Password != "" {
 		return errPlaintextPassword
+	}
+	return nil
+}
+
+// secretRefKeys are credential references the browser never needs to clear by
+// omission. An omitted key preserves the existing value; an explicit empty
+// string clears it.
+var secretRefKeys = []string{"key_path", "password_file", "password_keychain", "passphrase_file", "passphrase_keychain"}
+
+// preserveSecretRefs copies secret-reference fields from the existing raw YAML
+// into incoming when the incoming sftp mapping omits them. It returns nil when
+// nothing was added so callers can forward the original bytes unchanged.
+func preserveSecretRefs(incoming, existing []byte) ([]byte, error) {
+	if len(bytes.TrimSpace(existing)) == 0 {
+		return nil, nil
+	}
+	var inDoc, exDoc yaml.Node
+	if err := yaml.Unmarshal(incoming, &inDoc); err != nil {
+		return nil, fmt.Errorf("invalid YAML: %w", err)
+	}
+	if err := yaml.Unmarshal(existing, &exDoc); err != nil {
+		return nil, nil
+	}
+	inSFTP := mappingChild(mappingRoot(&inDoc), "sftp")
+	exSFTP := mappingChild(mappingRoot(&exDoc), "sftp")
+	if inSFTP == nil || exSFTP == nil {
+		return nil, nil
+	}
+	added := false
+	for _, key := range secretRefKeys {
+		if mappingChild(inSFTP, key) != nil {
+			continue
+		}
+		value := mappingChild(exSFTP, key)
+		if value == nil || value.Kind != yaml.ScalarNode || strings.TrimSpace(value.Value) == "" {
+			continue
+		}
+		inSFTP.Content = append(inSFTP.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: value.Tag, Value: value.Value, Style: value.Style},
+		)
+		added = true
+	}
+	if !added {
+		return nil, nil
+	}
+	out, err := yaml.Marshal(&inDoc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal config: %w", err)
+	}
+	return out, nil
+}
+
+func mappingRoot(doc *yaml.Node) *yaml.Node {
+	if doc == nil {
+		return nil
+	}
+	if doc.Kind == yaml.DocumentNode {
+		if len(doc.Content) == 0 {
+			return nil
+		}
+		return doc.Content[0]
+	}
+	return doc
+}
+
+func mappingChild(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			return mapping.Content[i+1]
+		}
 	}
 	return nil
 }
@@ -404,12 +503,16 @@ func (p *proxy) handleGetJobConfig(w http.ResponseWriter, r *http.Request) {
 			Interval:        cfg.Sync.Interval.String(),
 			Workers:         cfg.Sync.Workers,
 			Extensions:      nonNilStrings(cfg.Sync.Extensions),
+			Include:         nonNilStrings(cfg.Sync.Include),
+			Exclude:         nonNilStrings(cfg.Sync.Exclude),
 			FolderStructure: cfg.Sync.FolderStructure,
 			CollisionPolicy: cfg.Sync.CollisionPolicy,
 			MaxAttempts:     cfg.Sync.MaxAttempts,
 			Verify:          cfg.Sync.Verify,
 			GroupSidecars:   cfg.Sync.ShouldGroupSidecars(),
 			MaxBytesPerSec:  cfg.Sync.MaxBytesPerSec,
+			Since:           cfg.Sync.Since,
+			Until:           cfg.Sync.Until,
 			QuietHours:      quietHoursViewFor(cfg.Sync.QuietHours),
 		},
 		Warnings:             nonNilStrings(cfg.Warnings()),
@@ -473,12 +576,16 @@ type syncView struct {
 	Interval        string             `json:"interval"`
 	Workers         int                `json:"workers"`
 	Extensions      []string           `json:"extensions"`
+	Include         []string           `json:"include"`
+	Exclude         []string           `json:"exclude"`
 	FolderStructure string             `json:"folder_structure"`
 	CollisionPolicy string             `json:"collision_policy"`
 	MaxAttempts     int                `json:"max_attempts"`
 	Verify          string             `json:"verify"`
 	GroupSidecars   bool               `json:"group_sidecars"`
 	MaxBytesPerSec  int64              `json:"max_bytes_per_sec"`
+	Since           string             `json:"since"`
+	Until           string             `json:"until"`
 	QuietHours      *quietHoursPayload `json:"quiet_hours"`
 }
 
@@ -513,12 +620,16 @@ type syncPayload struct {
 	Interval        string             `json:"interval"`
 	Workers         int                `json:"workers"`
 	Extensions      []string           `json:"extensions"`
+	Include         []string           `json:"include"`
+	Exclude         []string           `json:"exclude"`
 	FolderStructure string             `json:"folder_structure"`
 	CollisionPolicy string             `json:"collision_policy"`
 	MaxAttempts     int                `json:"max_attempts"`
 	Verify          string             `json:"verify"`
 	GroupSidecars   *bool              `json:"group_sidecars"`
 	MaxBytesPerSec  int64              `json:"max_bytes_per_sec"`
+	Since           string             `json:"since"`
+	Until           string             `json:"until"`
 	QuietHours      *quietHoursPayload `json:"quiet_hours"`
 }
 
@@ -545,12 +656,16 @@ type syncYAML struct {
 	Interval        string             `yaml:"interval,omitempty"`
 	Workers         int                `yaml:"workers,omitempty"`
 	Extensions      []string           `yaml:"extensions,omitempty"`
+	Include         []string           `yaml:"include,omitempty"`
+	Exclude         []string           `yaml:"exclude,omitempty"`
 	FolderStructure string             `yaml:"folder_structure,omitempty"`
 	CollisionPolicy string             `yaml:"collision_policy,omitempty"`
 	MaxAttempts     int                `yaml:"max_attempts,omitempty"`
 	Verify          string             `yaml:"verify,omitempty"`
 	GroupSidecars   *bool              `yaml:"group_sidecars,omitempty"`
 	MaxBytesPerSec  int64              `yaml:"max_bytes_per_sec,omitempty"`
+	Since           string             `yaml:"since,omitempty"`
+	Until           string             `yaml:"until,omitempty"`
 	QuietHours      *quietHoursPayload `yaml:"quiet_hours,omitempty"`
 }
 
@@ -579,12 +694,16 @@ func (p configPayload) yamlBytes() ([]byte, error) {
 			Interval:        strings.TrimSpace(p.Sync.Interval),
 			Workers:         p.Sync.Workers,
 			Extensions:      p.Sync.Extensions,
+			Include:         p.Sync.Include,
+			Exclude:         p.Sync.Exclude,
 			FolderStructure: p.Sync.FolderStructure,
 			CollisionPolicy: p.Sync.CollisionPolicy,
 			MaxAttempts:     p.Sync.MaxAttempts,
 			Verify:          p.Sync.Verify,
 			GroupSidecars:   p.Sync.GroupSidecars,
 			MaxBytesPerSec:  p.Sync.MaxBytesPerSec,
+			Since:           strings.TrimSpace(p.Sync.Since),
+			Until:           strings.TrimSpace(p.Sync.Until),
 			QuietHours:      p.Sync.QuietHours,
 		},
 	}
@@ -732,6 +851,7 @@ type testOutput struct {
 	Connected           bool                `json:"connected"`
 	RemoteFiles         int                 `json:"remote_files"`
 	EligibleFiles       int                 `json:"eligible_files"`
+	ExcludedFiles       int                 `json:"excluded_files"`
 	EligibleBytes       int64               `json:"eligible_bytes"`
 	Sample              []syncer.DryRunFile `json:"sample"`
 	DestinationPath     string              `json:"destination_path"`
@@ -777,6 +897,7 @@ func (p *proxy) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 		Connected:           result.Connected,
 		RemoteFiles:         result.RemoteFiles,
 		EligibleFiles:       result.EligibleFiles,
+		ExcludedFiles:       result.ExcludedFiles,
 		EligibleBytes:       result.EligibleBytes,
 		Sample:              nonNilSamples(result.Sample),
 		DestinationPath:     result.DestinationPath,
