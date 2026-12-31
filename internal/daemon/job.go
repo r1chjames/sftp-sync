@@ -78,6 +78,7 @@ func displayName(configPath, id string) string {
 type StatusResponse struct {
 	Phase              string    `json:"phase"`
 	Paused             bool      `json:"paused"`
+	PausedBySchedule   bool      `json:"paused_by_schedule,omitempty"`
 	LastSync           time.Time `json:"last_sync,omitempty"`
 	LastSuccessfulSync time.Time `json:"last_successful_sync,omitempty"`
 	FilesTotal         int       `json:"files_total"`
@@ -103,6 +104,7 @@ func (j *Job) toResponse() JobResponse {
 	sr := StatusResponse{
 		Phase:              string(st.Phase),
 		Paused:             st.Paused,
+		PausedBySchedule:   st.PausedBySchedule,
 		LastSync:           st.LastSync,
 		LastSuccessfulSync: st.LastSuccessfulSync,
 		FilesTotal:         st.FilesTotal,

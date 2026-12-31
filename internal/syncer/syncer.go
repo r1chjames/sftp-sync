@@ -41,6 +41,7 @@ const byteProgressInterval = 200 * time.Millisecond
 type SyncStatus struct {
 	Phase                     SyncPhase
 	Paused                    bool
+	PausedBySchedule          bool
 	LastSync                  time.Time
 	LastSuccessfulSync        time.Time
 	FilesTotal                int
@@ -101,21 +102,42 @@ type Syncer struct {
 	// syncFn runs one cycle. It is a field so tests can drive the loop without
 	// an SFTP server; production code always uses (*Syncer).sync.
 	syncFn func(context.Context) error
+
+	// limiter is shared by all download workers of this job. Nil means no
+	// bandwidth limit.
+	limiter *rateLimiter
+
+	// schedule is the quiet-hours window. Nil means no schedule.
+	schedule *quietHours
+
+	// now supplies the clock for schedule checks. It is a field so tests can
+	// make quiet-hours transitions deterministic.
+	now func() time.Time
 }
 
 func New(cfg *config.Config) *Syncer {
 	s := &Syncer{
-		cfg:     cfg,
-		client:  sftpclient.New(cfg),
-		status:  SyncStatus{Phase: PhaseIdle},
-		jitter:  defaultJitter,
-		done:    make(chan struct{}),
-		syncNow: make(chan struct{}, 1),
-		pauseCh: make(chan struct{}, 1),
+		cfg:      cfg,
+		client:   sftpclient.New(cfg),
+		status:   SyncStatus{Phase: PhaseIdle},
+		jitter:   defaultJitter,
+		done:     make(chan struct{}),
+		syncNow:  make(chan struct{}, 1),
+		pauseCh:  make(chan struct{}, 1),
+		limiter:  newRateLimiter(cfg.Sync.MaxBytesPerSec),
+		schedule: newQuietHours(cfg.Sync.QuietHours),
+		now:      time.Now,
 	}
 	s.syncFn = s.sync
 	s.hashRemote = s.client.HashRemote
 	return s
+}
+
+func (s *Syncer) clockNow() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // Pause stops the job from starting new scans or downloads. A cycle that is
@@ -171,6 +193,14 @@ func (s *Syncer) markPaused() {
 	s.status.CurrentFile = ""
 	s.status.CurrentFileBytesTotal = 0
 	s.status.CurrentFileBytesCompleted = 0
+}
+
+// setPausedBySchedule publishes whether quiet hours are holding the job. It is
+// deliberately separate from Paused so a manual pause remains distinguishable.
+func (s *Syncer) setPausedBySchedule(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status.PausedBySchedule = v
 }
 
 // shouldStopSubmitting reports whether a running download batch must stop
@@ -280,6 +310,8 @@ type fileProgress struct {
 	interval time.Duration
 	now      func() time.Time
 	record   func(delta, copied, total int64)
+	ctx      context.Context
+	limiter  *rateLimiter
 
 	copied   int64
 	reported int64
@@ -289,7 +321,13 @@ type fileProgress struct {
 // update records the cumulative byte count reported by a single file transfer.
 // It matches the signature expected by sftp.DownloadTempProgress.
 func (p *fileProgress) update(copied int64) error {
+	delta := copied - p.copied
 	p.copied = copied
+	if delta > 0 && p.limiter != nil {
+		if err := p.limiter.Wait(p.ctx, delta); err != nil {
+			return err
+		}
+	}
 	if copied == p.reported {
 		return nil
 	}
@@ -482,6 +520,31 @@ func (s *Syncer) run(ctx context.Context) {
 		if s.IsPaused() {
 			s.markPaused()
 			continue
+		}
+
+		// Quiet hours gate every cycle start, including a manual SyncNow: the
+		// request stays buffered and the cycle runs as soon as the window ends.
+		// A manually paused job stays paused independently.
+		if s.schedule != nil {
+			if wait := s.schedule.UntilQuietEnd(s.clockNow()); wait > 0 {
+				s.setPausedBySchedule(true)
+				s.markPaused()
+				if err := s.sleepFor(ctx, wait); err != nil {
+					s.client.Close()
+					return
+				}
+				s.setPausedBySchedule(false)
+				// A SyncNow received while waiting is satisfied by the cycle
+				// that starts now, so drain it before continuing.
+				select {
+				case <-s.syncNow:
+				default:
+				}
+				if s.IsPaused() {
+					s.markPaused()
+					continue
+				}
+			}
 		}
 
 		s.recordCycle(ctx, s.syncFn(ctx))
@@ -754,6 +817,8 @@ func (s *Syncer) stageGroup(ctx context.Context, group []sftpclient.RemoteFile, 
 			interval: byteProgressInterval,
 			now:      time.Now,
 			record:   func(delta, copied, total int64) { s.recordBytes(f.Path, delta, copied, total) },
+			ctx:      ctx,
+			limiter:  s.limiter,
 		}
 
 		// Stage the download to a temp file so we can inspect it. Transient

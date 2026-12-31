@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,5 +132,42 @@ func TestJobToResponseConvertsLastErrorAtBoundary(t *testing.T) {
 	}
 	if got.CurrentFile != "/photos/b.jpg" || !got.StartedAt.Equal(startedAt) || !got.LastSuccessfulSync.Equal(lastSuccess) {
 		t.Fatalf("live status not mapped: %+v", got)
+	}
+}
+
+func TestJobToResponsePausedBySchedule(t *testing.T) {
+	job := &Job{
+		ID: "abc12345",
+		syncer: &stubJobSyncer{status: syncer.SyncStatus{
+			Phase:            syncer.PhasePaused,
+			PausedBySchedule: true,
+		}},
+	}
+
+	got := job.toResponse().Status
+	if !got.PausedBySchedule {
+		t.Fatal("paused_by_schedule = false, want true")
+	}
+	if got.Paused {
+		t.Fatal("paused = true for a schedule-only pause")
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal status: %v", err)
+	}
+	if !strings.Contains(string(raw), `"paused_by_schedule":true`) {
+		t.Fatalf("json = %s, want paused_by_schedule:true", raw)
+	}
+
+	idle := &Job{
+		ID:     "abc12345",
+		syncer: &stubJobSyncer{status: syncer.SyncStatus{Phase: syncer.PhaseIdle}},
+	}
+	rawIdle, err := json.Marshal(idle.toResponse().Status)
+	if err != nil {
+		t.Fatalf("marshal idle status: %v", err)
+	}
+	if strings.Contains(string(rawIdle), "paused_by_schedule") {
+		t.Fatalf("json = %s, want paused_by_schedule omitted when false", rawIdle)
 	}
 }
