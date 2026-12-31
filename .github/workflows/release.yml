@@ -55,8 +55,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" sftpsyncbar.app/Contents/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" sftpsyncbar.app/Contents/Info.plist
           zip -r sftpsyncbar-darwin-arm64.zip sftpsyncbar.app
+          shasum -a 256 sftpsyncbar-darwin-arm64.zip > sftpsyncbar-darwin-arm64.zip.sha256
 
       - name: Upload to release
-        run: gh release upload ${{ github.ref_name }} sftpsyncbar-darwin-arm64.zip
+        run: gh release upload ${{ github.ref_name }} sftpsyncbar-darwin-arm64.zip sftpsyncbar-darwin-arm64.zip.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
