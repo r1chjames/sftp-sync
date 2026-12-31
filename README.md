@@ -185,6 +185,12 @@ Precedence is exact, evaluated in order:
 Empty lists impose no restriction. Exclude wins even when include also matches,
 and a file must pass both include and extensions.
 
+**Date-range filter.** `sync.since` and `sync.until` are optional inclusive bounds
+on the remote file's mtime. Each accepts `YYYY-MM-DD` (start of day UTC for
+`since`, end of day UTC for `until`) or an exact inclusive instant in RFC3339.
+Filtering happens before download, so large archives skip out-of-range files
+quickly without downloading them just to read EXIF.
+
 You can have as many config files as you like — one per SFTP source — and submit them all to the same running daemon.
 
 ### Verifying files

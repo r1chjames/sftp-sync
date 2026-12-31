@@ -47,6 +47,11 @@ sync:
   #   - "@eaDir/**"
   #   - "**/thumbnails/**"
   #   - "._*"
+  # Optional inclusive date-range filter on the remote file's mtime. Bounds accept
+  # YYYY-MM-DD (UTC day) or RFC3339. YYYY-MM-DD is start of day UTC for `since`
+  # and end of day UTC for `until`.
+  # since: "2024-01-01"
+  # until: "2024-12-31"
 
   # How to organise synced photos into local folders.
   # - "none":            preserve the remote directory structure (default)

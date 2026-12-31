@@ -681,7 +681,7 @@ func (s *Syncer) selectForDownload(ctx context.Context, remoteFiles []sftpclient
 			break
 		}
 
-		if !s.matchesFilter(f.Path) {
+		if !s.matchesFilter(f.Path) || !s.cfg.MatchesMTime(f.MTime) {
 			continue
 		}
 		eligible++
