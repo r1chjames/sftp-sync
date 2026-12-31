@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -50,6 +51,9 @@ type SyncConfig struct {
 }
 
 type Config struct {
+	// Name is an optional human-readable label for the job. An empty name is
+	// valid; clients fall back to the config filename stem or job ID.
+	Name      string     `yaml:"name"`
 	SFTP      SFTPConfig `yaml:"sftp"`
 	LocalPath string     `yaml:"local_path"`
 	Sync      SyncConfig `yaml:"sync"`
@@ -74,6 +78,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 
+	cfg.Name = strings.TrimSpace(cfg.Name)
 	cfg.LocalPath = ExpandHome(cfg.LocalPath)
 	cfg.SFTP.KeyPath = ExpandHome(cfg.SFTP.KeyPath)
 	if cfg.StatePath == "" {

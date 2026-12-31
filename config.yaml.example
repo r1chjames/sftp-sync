@@ -1,3 +1,6 @@
+# Optional human-readable label shown in the CLI and menu bar.
+# name: "Sony A7IV"
+
 sftp:
   host: photos.example.com
   port: 22

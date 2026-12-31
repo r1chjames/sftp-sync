@@ -65,7 +65,7 @@ type SlotView struct {
 func JobSlotView(j daemon.JobResponse, actionError string) SlotView {
 	st := j.Status
 	view := SlotView{
-		Header:      fmt.Sprintf("%s %s", StatusPrefix(st), JobDisplayName(j.ConfigPath)),
+		Header:      fmt.Sprintf("%s %s", StatusPrefix(st), j.DisplayName()),
 		State:       "  " + StateText(st),
 		LastSuccess: "  Last success: " + MenuTime(st.LastSuccessfulSync),
 	}

@@ -71,6 +71,84 @@ func TestRegistryRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRegistryRoundTripPersistsName(t *testing.T) {
+	named := testJob("aaaaaaaa", time.Now(), syncer.SyncStatus{})
+	named.Name = "Sony A7IV"
+	unnamed := testJob("bbbbbbbb", time.Now().Add(time.Minute), syncer.SyncStatus{})
+
+	data, err := json.Marshal(registryFile{Jobs: newRegistryEntries([]*Job{named, unnamed})})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	reg, err := parseRegistry(data)
+	if err != nil {
+		t.Fatalf("parseRegistry: %v", err)
+	}
+	if reg.Jobs[0].Name != "Sony A7IV" {
+		t.Fatalf("first entry name = %q, want %q", reg.Jobs[0].Name, "Sony A7IV")
+	}
+	if reg.Jobs[1].Name != "" {
+		t.Fatalf("unnamed entry name = %q, want empty", reg.Jobs[1].Name)
+	}
+	if strings.Contains(string(data), `"name":""`) {
+		t.Fatalf("empty name should be omitted: %s", data)
+	}
+}
+
+func TestLoadRegistryRestoresName(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	configDir := t.TempDir()
+	makeConfig := func(filename, nameLine string) string {
+		t.Helper()
+		path := filepath.Join(configDir, filename)
+		contents := nameLine + "sftp:\n  host: example.com\n  user: test\n  remote_path: /photos\nlocal_path: " + filepath.Join(configDir, "dest") + "\nsync:\n  interval: 60s\n  workers: 1\n"
+		if err := os.WriteFile(path, []byte(contents), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	configured := makeConfig("a.yaml", "name: Sony A7IV\n")
+	legacy := makeConfig("b.yaml", "")
+	unnamed := makeConfig("c.yaml", "")
+	base := time.Date(2024, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	d := newTestDaemon(t)
+	data, err := json.Marshal(registryFile{Jobs: []registryEntry{
+		{ID: "aaaaaaaa", Name: "Registry Old", ConfigPath: configured, AddedAt: base, Paused: true},
+		{ID: "bbbbbbbb", Name: "iPhone Offload", ConfigPath: legacy, AddedAt: base.Add(time.Minute), Paused: true},
+		{ID: "cccccccc", ConfigPath: unnamed, AddedAt: base.Add(2 * time.Minute), Paused: true},
+	}})
+	if err != nil {
+		t.Fatalf("marshal registry: %v", err)
+	}
+	if err := os.WriteFile(d.registryPath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.loadRegistry(); err != nil {
+		t.Fatalf("loadRegistry: %v", err)
+	}
+	defer d.Shutdown()
+
+	tests := []struct {
+		id   string
+		want string
+	}{
+		{id: "aaaaaaaa", want: "Sony A7IV"},
+		{id: "bbbbbbbb", want: "iPhone Offload"},
+		{id: "cccccccc", want: "c"},
+	}
+	for _, tt := range tests {
+		job, ok := d.GetJob(tt.id)
+		if !ok {
+			t.Fatalf("job %s was not restored", tt.id)
+		}
+		if got := job.DisplayName(); got != tt.want {
+			t.Fatalf("job %s display name = %q, want %q", tt.id, got, tt.want)
+		}
+	}
+}
+
 func TestNewRegistryEntriesOmitsPausedWhenFalse(t *testing.T) {
 	job := testJob("aaaaaaaa", time.Now(), syncer.SyncStatus{})
 

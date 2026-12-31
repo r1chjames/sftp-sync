@@ -204,14 +204,14 @@ func printJobList(w io.Writer, jobs []daemon.JobResponse) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPHASE\tCONFIG\tLAST SYNC\tFILES\tBATCH\tERROR")
+	fmt.Fprintln(tw, "ID\tNAME\tPHASE\tCONFIG\tLAST SYNC\tFILES\tBATCH\tERROR")
 	for _, j := range jobs {
 		errStr := j.Status.LastError
 		if errStr == "" {
 			errStr = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
-			j.ID, humanize.Phase(j.Status.Phase, j.Status.Paused), j.ConfigPath, formatTime(j.Status.LastSync),
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
+			j.ID, j.DisplayName(), humanize.Phase(j.Status.Phase, j.Status.Paused), j.ConfigPath, formatTime(j.Status.LastSync),
 			j.Status.FilesTotal, formatBatch(j.Status), errStr)
 	}
 	tw.Flush()
@@ -228,6 +228,11 @@ func printJobDetail(w io.Writer, j daemon.JobResponse) {
 func jobDetailLines(j daemon.JobResponse) []string {
 	lines := []string{
 		fmt.Sprintf("id:            %s", j.ID),
+	}
+	if j.Name != "" {
+		lines = append(lines, fmt.Sprintf("name:          %s", j.Name))
+	}
+	lines = append(lines, []string{
 		fmt.Sprintf("config:        %s", j.ConfigPath),
 		fmt.Sprintf("added:         %s", formatTime(j.AddedAt)),
 		fmt.Sprintf("phase:         %s", humanize.Phase(j.Status.Phase, j.Status.Paused)),
@@ -238,7 +243,7 @@ func jobDetailLines(j daemon.JobResponse) []string {
 		fmt.Sprintf("eligible:      %d", j.Status.EligibleFiles),
 		fmt.Sprintf("batch:         %s", formatBatch(j.Status)),
 		fmt.Sprintf("bytes:         %s", humanize.BytePair(j.Status.BytesCompleted, j.Status.BytesTotal)),
-	}
+	}...)
 
 	if !j.Status.StartedAt.IsZero() {
 		lines = append(lines, fmt.Sprintf("batch started: %s", formatTime(j.Status.StartedAt)))

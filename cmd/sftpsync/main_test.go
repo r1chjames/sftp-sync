@@ -258,6 +258,54 @@ func TestRunListEmpty(t *testing.T) {
 	}
 }
 
+func TestRunListShowsJobNamesWithFallback(t *testing.T) {
+	jobs := []daemon.JobResponse{
+		{ID: "aaaaaaaa", Name: "Sony A7IV", ConfigPath: "/tmp/a.yaml", Status: daemon.StatusResponse{Phase: "idle"}},
+		{ID: "bbbbbbbb", ConfigPath: "/home/me/photos.yaml", Status: daemon.StatusResponse{Phase: "paused", Paused: true}},
+		{ID: "cccccccc", Status: daemon.StatusResponse{Phase: "idle"}},
+	}
+
+	code, stdout, stderr := runCLI(t, &fakeClient{jobs: jobs}, "list")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	for _, want := range []string{"NAME", "aaaaaaaa", "Sony A7IV", "bbbbbbbb", "photos", "cccccccc"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestRunStatusShowsNameWhenSet(t *testing.T) {
+	job := daemon.JobResponse{
+		ID:         "abc12345",
+		Name:       "Sony A7IV",
+		ConfigPath: "/tmp/a.yaml",
+		Status:     daemon.StatusResponse{Phase: "idle"},
+	}
+
+	code, stdout, stderr := runCLI(t, &fakeClient{jobs: []daemon.JobResponse{job}}, "status", "abc12345")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if !strings.Contains(stdout, "name:          Sony A7IV") {
+		t.Fatalf("stdout missing name line:\n%s", stdout)
+	}
+}
+
+func TestRunStatusOmitsNameWhenUnset(t *testing.T) {
+	job := daemon.JobResponse{
+		ID:         "abc12345",
+		ConfigPath: "/tmp/a.yaml",
+		Status:     daemon.StatusResponse{Phase: "idle"},
+	}
+
+	_, stdout, _ := runCLI(t, &fakeClient{jobs: []daemon.JobResponse{job}}, "status", "abc12345")
+	if strings.Contains(stdout, "name:") {
+		t.Fatalf("stdout should omit name line:\n%s", stdout)
+	}
+}
+
 func TestRunStatusDetailWithNoBatchYet(t *testing.T) {
 	job := daemon.JobResponse{
 		ID:         "abc12345",
