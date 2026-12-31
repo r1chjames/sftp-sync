@@ -3,11 +3,17 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/r1chjames/sftp-sync/internal/apiclient"
 	"github.com/r1chjames/sftp-sync/internal/daemon"
+	"github.com/r1chjames/sftp-sync/internal/selfmanage"
 )
 
 func TestFormatBatch(t *testing.T) {
@@ -428,5 +434,268 @@ func TestRunVersionDoesNotContactDaemon(t *testing.T) {
 func TestUsageListsVersionCommand(t *testing.T) {
 	if !strings.Contains(usageText, "  version") {
 		t.Fatalf("usageText does not list the version command:\n%s", usageText)
+	}
+}
+
+func withSelfmanageEnv(t *testing.T, env selfmanage.Env) {
+	t.Helper()
+	old := selfmanageEnvForCLI
+	selfmanageEnvForCLI = func() selfmanage.Env { return env }
+	t.Cleanup(func() { selfmanageEnvForCLI = old })
+}
+
+func TestUsageListsLifecycleCommands(t *testing.T) {
+	for _, want := range []string{"  upgrade", "  uninstall", "  version"} {
+		if !strings.Contains(usageText, want) {
+			t.Fatalf("usageText missing %q:\n%s", want, usageText)
+		}
+	}
+}
+
+func TestRunLifecycleCommandsRejectInvalidFlags(t *testing.T) {
+	for _, command := range []string{"upgrade", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			c := &fakeClient{}
+			code, stdout, stderr := runCLI(t, c, command, "--bogus")
+			if code != exitUsage {
+				t.Fatalf("exit code = %d, want %d", code, exitUsage)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q, want no output", stdout)
+			}
+			if !strings.Contains(stderr, "usage: sftpsync "+command) {
+				t.Fatalf("stderr = %q, want usage line", stderr)
+			}
+			if len(c.calls) != 0 {
+				t.Fatalf("client was called with %v", c.calls)
+			}
+		})
+	}
+}
+
+func TestRunLifecycleCommandsRejectExtraArguments(t *testing.T) {
+	for _, command := range []string{"upgrade", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			c := &fakeClient{}
+			code, _, stderr := runCLI(t, c, command, "extra")
+			if code != exitUsage {
+				t.Fatalf("exit code = %d, want %d", code, exitUsage)
+			}
+			if !strings.Contains(stderr, "unexpected argument") {
+				t.Fatalf("stderr = %q", stderr)
+			}
+		})
+	}
+}
+
+func TestRunUpgradeCheckDispatches(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/r1chjames/sftp-sync/releases/latest" {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"tag_name":"v9.9.9"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	oldVersion := version
+	version = "v0.1.0"
+	t.Cleanup(func() { version = oldVersion })
+
+	home := t.TempDir()
+	withSelfmanageEnv(t, selfmanage.Env{
+		OS:              "linux",
+		Arch:            "amd64",
+		HomeDir:         home,
+		BinDir:          filepath.Join(home, "bin"),
+		APIBaseURL:      srv.URL,
+		DownloadBaseURL: srv.URL,
+		HTTPClient:      srv.Client(),
+		Runner:          func(string, ...string) error { return nil },
+		Stdin:           strings.NewReader(""),
+	})
+
+	c := &fakeClient{}
+	code, stdout, stderr := runCLI(t, c, "upgrade", "--check")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	for _, want := range []string{
+		"current version: v0.1.0",
+		"target version:  v9.9.9",
+		"update available: yes",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if len(c.calls) != 0 {
+		t.Fatalf("client was called with %v", c.calls)
+	}
+}
+
+func TestRunUpgradeVersionUsesTagEndpoint(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"tag_name":"v0.2.0"}`)
+	}))
+	defer srv.Close()
+
+	oldVersion := version
+	version = "v0.1.0"
+	t.Cleanup(func() { version = oldVersion })
+
+	home := t.TempDir()
+	withSelfmanageEnv(t, selfmanage.Env{
+		OS:              "linux",
+		Arch:            "amd64",
+		HomeDir:         home,
+		BinDir:          filepath.Join(home, "bin"),
+		APIBaseURL:      srv.URL,
+		DownloadBaseURL: srv.URL,
+		HTTPClient:      srv.Client(),
+		Runner:          func(string, ...string) error { return nil },
+		Stdin:           strings.NewReader(""),
+	})
+
+	code, stdout, stderr := runCLI(t, &fakeClient{}, "upgrade", "--check", "--version", "v0.2.0")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if gotPath != "/repos/r1chjames/sftp-sync/releases/tags/v0.2.0" {
+		t.Fatalf("request path = %q, want tag endpoint", gotPath)
+	}
+	if !strings.Contains(stdout, "update available: yes") {
+		t.Fatalf("stdout missing verdict:\n%s", stdout)
+	}
+}
+
+func TestRunUninstallStopsDaemonAndPreservesData(t *testing.T) {
+	home := t.TempDir()
+	binDir := filepath.Join(home, "bin")
+	writeTestFile(t, filepath.Join(binDir, "sftpsync"), "sync")
+	writeTestFile(t, filepath.Join(binDir, "sftpsyncd"), "daemon")
+	dataDir := filepath.Join(home, ".local", "share", "sftpsync")
+	configDir := filepath.Join(home, ".config", "sftpsync")
+	writeTestFile(t, filepath.Join(dataDir, "registry.json"), "{}")
+	writeTestFile(t, filepath.Join(configDir, "config.yaml"), "x")
+	writeTestFile(t, filepath.Join(home, ".config", "systemd", "user", "sftpsyncd.service"), "[Unit]")
+
+	withSelfmanageEnv(t, selfmanage.Env{
+		OS:      "linux",
+		Arch:    "amd64",
+		HomeDir: home,
+		BinDir:  binDir,
+		Runner:  func(string, ...string) error { return nil },
+		Stdin:   strings.NewReader(""),
+	})
+
+	c := &fakeClient{}
+	code, stdout, stderr := runCLI(t, c, "uninstall")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if len(c.calls) != 1 || c.calls[0] != "stop" {
+		t.Fatalf("client calls = %v, want graceful shutdown", c.calls)
+	}
+	if _, err := os.Stat(filepath.Join(binDir, "sftpsync")); !os.IsNotExist(err) {
+		t.Fatalf("sftpsync still exists, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "registry.json")); err != nil {
+		t.Fatalf("data should be preserved: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "config.yaml")); err != nil {
+		t.Fatalf("config should be preserved: %v", err)
+	}
+	if !strings.Contains(stdout, "preserved") {
+		t.Fatalf("stdout missing preservation note:\n%s", stdout)
+	}
+}
+
+func TestRunUninstallPurgeConfirmation(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		input    string
+		wantCode int
+		wantGone bool
+	}{
+		{
+			name:     "declined",
+			args:     []string{"uninstall", "--purge"},
+			input:    "no\n",
+			wantCode: exitFailure,
+			wantGone: false,
+		},
+		{
+			name:     "EOF",
+			args:     []string{"uninstall", "--purge"},
+			input:    "",
+			wantCode: exitFailure,
+			wantGone: false,
+		},
+		{
+			name:     "confirmed",
+			args:     []string{"uninstall", "--purge"},
+			input:    "yes\n",
+			wantCode: exitOK,
+			wantGone: true,
+		},
+		{
+			name:     "--yes skips prompt",
+			args:     []string{"uninstall", "--purge", "--yes"},
+			input:    "no\n",
+			wantCode: exitOK,
+			wantGone: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			binDir := filepath.Join(home, "bin")
+			writeTestFile(t, filepath.Join(binDir, "sftpsync"), "sync")
+			dataDir := filepath.Join(home, ".local", "share", "sftpsync")
+			configDir := filepath.Join(home, ".config", "sftpsync")
+			writeTestFile(t, filepath.Join(dataDir, "registry.json"), "{}")
+			writeTestFile(t, filepath.Join(configDir, "config.yaml"), "x")
+
+			withSelfmanageEnv(t, selfmanage.Env{
+				OS:      "linux",
+				Arch:    "amd64",
+				HomeDir: home,
+				BinDir:  binDir,
+				Runner:  func(string, ...string) error { return nil },
+				Stdin:   strings.NewReader(tt.input),
+			})
+
+			code, _, stderr := runCLI(t, &fakeClient{}, tt.args...)
+			if code != tt.wantCode {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, tt.wantCode, stderr)
+			}
+			_, dataErr := os.Stat(dataDir)
+			_, configErr := os.Stat(configDir)
+			if tt.wantGone {
+				if !os.IsNotExist(dataErr) || !os.IsNotExist(configErr) {
+					t.Fatalf("data/config still exist (dataErr=%v configErr=%v)", dataErr, configErr)
+				}
+			} else {
+				if dataErr != nil || configErr != nil {
+					t.Fatalf("data/config removed on cancelled purge (dataErr=%v configErr=%v)", dataErr, configErr)
+				}
+			}
+		})
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
 	}
 }
