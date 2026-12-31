@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 // jobSyncer is the part of a syncer a managed job needs. It is an interface so
 // the daemon, its HTTP handlers, and its tests can run without SFTP.
 type jobSyncer interface {
+	Start(context.Context) error
 	Status() syncer.SyncStatus
 	Stop()
 	SyncNow()

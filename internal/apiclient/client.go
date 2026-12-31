@@ -79,7 +79,15 @@ func (c *Client) get(url string) (*http.Response, error) {
 }
 
 func (c *Client) post(url, contentType string, body io.Reader) (*http.Response, error) {
-	req, err := http.NewRequest(http.MethodPost, url, body)
+	return c.send(http.MethodPost, url, contentType, body)
+}
+
+func (c *Client) put(url, contentType string, body io.Reader) (*http.Response, error) {
+	return c.send(http.MethodPut, url, contentType, body)
+}
+
+func (c *Client) send(method, url, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequest(method, url, body)
 	if err != nil {
 		return nil, err
 	}
@@ -138,32 +146,50 @@ func (c *Client) AddJob(configPath string) (daemon.JobResponse, error) {
 // SyncJob asks the daemon to scan and download now instead of waiting for the
 // next interval tick.
 func (c *Client) SyncJob(id string) (daemon.JobResponse, error) {
-	return c.jobAction(id, "sync")
+	return c.jobAction(id, "sync", http.StatusAccepted)
 }
 
 // PauseJob stops the job from starting new scans and downloads.
 func (c *Client) PauseJob(id string) (daemon.JobResponse, error) {
-	return c.jobAction(id, "pause")
+	return c.jobAction(id, "pause", http.StatusAccepted)
 }
 
 // ResumeJob clears the paused state and triggers an immediate scan.
 func (c *Client) ResumeJob(id string) (daemon.JobResponse, error) {
-	return c.jobAction(id, "resume")
+	return c.jobAction(id, "resume", http.StatusAccepted)
+}
+
+// ReloadJob reloads the job's config in place, keeping its ID and manifest.
+func (c *Client) ReloadJob(id string) (daemon.JobResponse, error) {
+	return c.jobAction(id, "reload", http.StatusOK)
+}
+
+// UpdateJobConfig replaces the job's config file and reloads it in place.
+func (c *Client) UpdateJobConfig(id string, yamlData []byte) (daemon.JobResponse, error) {
+	resp, err := c.put(c.baseURL+"/jobs/"+id+"/config", "application/x-yaml", bytes.NewReader(yamlData))
+	if err != nil {
+		return daemon.JobResponse{}, err
+	}
+	defer resp.Body.Close()
+	return decodeJobResponse(resp, id, http.StatusOK)
 }
 
 // jobAction posts an asynchronous control action and returns the job status
 // accepted by the daemon.
-func (c *Client) jobAction(id, action string) (daemon.JobResponse, error) {
+func (c *Client) jobAction(id, action string, wantStatus int) (daemon.JobResponse, error) {
 	resp, err := c.post(c.baseURL+"/jobs/"+id+"/"+action, "", nil)
 	if err != nil {
 		return daemon.JobResponse{}, err
 	}
 	defer resp.Body.Close()
+	return decodeJobResponse(resp, id, wantStatus)
+}
 
+func decodeJobResponse(resp *http.Response, id string, wantStatus int) (daemon.JobResponse, error) {
 	if resp.StatusCode == http.StatusNotFound {
 		return daemon.JobResponse{}, fmt.Errorf("job %s not found", id)
 	}
-	if resp.StatusCode != http.StatusAccepted {
+	if resp.StatusCode != wantStatus {
 		return daemon.JobResponse{}, responseError(resp)
 	}
 

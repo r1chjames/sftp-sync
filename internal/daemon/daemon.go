@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -24,6 +26,12 @@ func SocketPath() string {
 	return config.ExpandHome(dataDir + "/daemon.sock")
 }
 
+// ErrJobNotFound reports that a job with the requested ID does not exist.
+var ErrJobNotFound = errors.New("job not found")
+
+// ErrInvalidConfig reports that a job config file failed to load or validate.
+var ErrInvalidConfig = errors.New("invalid config")
+
 // Daemon manages a collection of independent sync jobs.
 type Daemon struct {
 	registryPath string
@@ -31,6 +39,17 @@ type Daemon struct {
 	cancel       context.CancelFunc
 	mu           sync.RWMutex
 	jobs         map[string]*Job
+
+	// newSyncer builds the syncer for a job config. It is a field so tests can
+	// substitute a stub and exercise reloads without SFTP.
+	newSyncer func(*config.Config) jobSyncer
+}
+
+func (d *Daemon) buildSyncer(cfg *config.Config) jobSyncer {
+	if d.newSyncer != nil {
+		return d.newSyncer(cfg)
+	}
+	return syncer.New(cfg)
 }
 
 // New creates a Daemon. Call Start to restore persisted jobs, then ServeAPI to
@@ -78,7 +97,7 @@ func (d *Daemon) AddJob(configPath string) (*Job, error) {
 	// Override state path so each job has its own manifest.
 	cfg.StatePath = config.ExpandHome(dataDir + "/jobs/" + id + ".json")
 
-	s := syncer.New(cfg)
+	s := d.buildSyncer(cfg)
 	if err := s.Start(d.ctx); err != nil {
 		slog.Error("job syncer start failed", "job_id", id, "job_name", cfg.Name, "error", err)
 		return nil, fmt.Errorf("start syncer: %w", err)
@@ -103,6 +122,150 @@ func (d *Daemon) AddJob(configPath string) (*Job, error) {
 	}
 	slog.Info("job added", "job_id", id, "job_name", cfg.Name, "config_path", configPath)
 	return job, nil
+}
+
+// ReloadJob loads the job's config again and swaps in a fresh syncer while
+// keeping the job's ID, manifest path, AddedAt, and paused state. A config
+// error or a failed start leaves the running job untouched.
+func (d *Daemon) ReloadJob(id string) (*Job, error) {
+	job, ok := d.GetJob(id)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrJobNotFound, id)
+	}
+
+	cfg, err := config.Load(job.ConfigPath)
+	if err != nil {
+		slog.Warn("job reload config load failed", "job_id", id, "job_name", job.Name, "config_path", job.ConfigPath, "error", err)
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	// Keep the existing manifest so the reload does not re-download everything.
+	cfg.StatePath = config.ExpandHome(dataDir + "/jobs/" + id + ".json")
+
+	paused := job.syncer.IsPaused()
+	s := d.buildSyncer(cfg)
+	if paused {
+		// Pause before Start so the new run loop's first gate check already sees
+		// the paused state and never opens an SFTP connection on reload.
+		s.Pause()
+	}
+	if err := s.Start(d.ctx); err != nil {
+		slog.Error("job reload syncer start failed", "job_id", id, "job_name", cfg.Name, "error", err)
+		return nil, fmt.Errorf("start syncer: %w", err)
+	}
+
+	d.mu.Lock()
+	current, ok := d.jobs[id]
+	if !ok {
+		d.mu.Unlock()
+		s.Stop()
+		return nil, fmt.Errorf("%w: %s", ErrJobNotFound, id)
+	}
+	old := current.syncer
+	current.syncer = s
+	current.Name = cfg.Name
+	current.LocalPath = cfg.LocalPath
+	d.mu.Unlock()
+
+	old.Stop()
+
+	if err := d.saveRegistry(); err != nil {
+		slog.Error("job registry save failed", "job_id", id, "job_name", cfg.Name, "error", err)
+		return current, err
+	}
+	slog.Info("job reloaded", "job_id", id, "job_name", cfg.Name, "config_path", current.ConfigPath)
+	return current, nil
+}
+
+// UpdateJobConfig validates and atomically replaces the job's config file with
+// yamlData, then reloads the job. On a failed validation or reload the original
+// config file and the running syncer are left untouched.
+func (d *Daemon) UpdateJobConfig(id string, yamlData []byte) (*Job, error) {
+	job, ok := d.GetJob(id)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrJobNotFound, id)
+	}
+	if len(bytes.TrimSpace(yamlData)) == 0 {
+		return nil, fmt.Errorf("%w: empty config", ErrInvalidConfig)
+	}
+
+	configPath := job.ConfigPath
+	tmpPath, err := writeTempConfig(filepath.Dir(configPath), yamlData)
+	if err != nil {
+		return nil, fmt.Errorf("write config temp: %w", err)
+	}
+	renamed := false
+	defer func() {
+		if !renamed {
+			os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := config.Load(tmpPath); err != nil {
+		slog.Warn("job config validation failed", "job_id", id, "job_name", job.Name, "error", err)
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+
+	origData, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("read current config: %w", err)
+	}
+	var origMode os.FileMode = 0600
+	if info, err := os.Stat(configPath); err == nil {
+		origMode = info.Mode().Perm()
+	}
+
+	if err := os.Rename(tmpPath, configPath); err != nil {
+		return nil, fmt.Errorf("replace config: %w", err)
+	}
+	renamed = true
+
+	reloaded, err := d.ReloadJob(id)
+	if err != nil {
+		if restoreErr := restoreFile(configPath, origData, origMode); restoreErr != nil {
+			slog.Error("job config restore failed", "job_id", id, "job_name", job.Name, "error", restoreErr)
+			return nil, fmt.Errorf("%w (restore config: %v)", err, restoreErr)
+		}
+		return nil, err
+	}
+	return reloaded, nil
+}
+
+func writeTempConfig(dir string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".sftpsync-config-*")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	if err := os.Chmod(name, 0600); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
+func restoreFile(path string, data []byte, mode os.FileMode) error {
+	tmp, err := writeTempConfig(filepath.Dir(path), data)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // RemoveJob stops and removes the job with the given ID.
@@ -222,7 +385,7 @@ func (d *Daemon) loadRegistry() error {
 		}
 		cfg.StatePath = config.ExpandHome(dataDir + "/jobs/" + entry.ID + ".json")
 
-		s := syncer.New(cfg)
+		s := d.buildSyncer(cfg)
 		if entry.Paused {
 			// Pause before Start so the run loop's first gate check already
 			// sees the paused state. Pausing after Start would race the

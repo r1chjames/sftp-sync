@@ -37,6 +37,7 @@ type jobClient interface {
 	SyncJob(id string) (daemon.JobResponse, error)
 	PauseJob(id string) (daemon.JobResponse, error)
 	ResumeJob(id string) (daemon.JobResponse, error)
+	ReloadJob(id string) (daemon.JobResponse, error)
 	Shutdown() error
 }
 
@@ -63,6 +64,7 @@ commands:
   sync <id>           scan and download now
   pause <id>          stop starting new scans and downloads
   resume <id>         clear the paused state and scan immediately
+  reload <id>         reload the job config in place
   remove <id>         stop and remove a job
   stop                shut down the daemon
   upgrade [--version <tag>] [--check]
@@ -142,6 +144,17 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 			return failedf(stderr, "%s", failureMessage(err))
 		}
 		fmt.Fprintf(stdout, "%s requested for job %s\n", command, job.ID)
+		return exitOK
+
+	case "reload":
+		if !hasArg {
+			return usageError(stderr, "reload <id>")
+		}
+		job, err := c.ReloadJob(args[1])
+		if err != nil {
+			return failedf(stderr, "%s", failureMessage(err))
+		}
+		fmt.Fprintf(stdout, "reloaded job %s\n", job.ID)
 		return exitOK
 
 	case "remove", "rm":

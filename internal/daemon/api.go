@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -55,6 +58,8 @@ func (d *Daemon) newMux() *http.ServeMux {
 	mux.HandleFunc("POST /jobs/{id}/sync", d.handleSyncJob)
 	mux.HandleFunc("POST /jobs/{id}/pause", d.handlePauseJob)
 	mux.HandleFunc("POST /jobs/{id}/resume", d.handleResumeJob)
+	mux.HandleFunc("POST /jobs/{id}/reload", d.handleReloadJob)
+	mux.HandleFunc("PUT /jobs/{id}/config", d.handleUpdateJobConfig)
 	mux.HandleFunc("POST /shutdown", d.handleShutdown)
 	return mux
 }
@@ -117,6 +122,63 @@ func (d *Daemon) jobControl(w http.ResponseWriter, r *http.Request, action strin
 
 	slog.Info("job control requested", "job_id", id, "job_name", job.Name, "action", action, "paused", job.syncer.IsPaused())
 	writeJSON(w, http.StatusAccepted, job.toResponse())
+}
+
+// maxConfigBody bounds the YAML accepted by PUT /jobs/{id}/config.
+const maxConfigBody = 1 << 20
+
+func (d *Daemon) handleReloadJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	job, err := d.ReloadJob(id)
+	if err != nil {
+		slog.Warn("job reload failed", "job_id", id, "error", err)
+		writeJobError(w, id, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job.toResponse())
+}
+
+func (d *Daemon) handleUpdateJobConfig(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := d.GetJob(id); !ok {
+		slog.Warn("job not found", "job_id", id, "action", "update-config")
+		http.Error(w, fmt.Sprintf("job %s not found", id), http.StatusNotFound)
+		return
+	}
+
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxConfigBody+1))
+	if err != nil {
+		http.Error(w, "read config body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(data) > maxConfigBody {
+		http.Error(w, "config body too large", http.StatusBadRequest)
+		return
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		http.Error(w, "config body is empty", http.StatusBadRequest)
+		return
+	}
+
+	job, err := d.UpdateJobConfig(id, data)
+	if err != nil {
+		slog.Warn("job config update failed", "job_id", id, "error", err)
+		writeJobError(w, id, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job.toResponse())
+}
+
+// writeJobError maps a ReloadJob or UpdateJobConfig error to its HTTP status.
+func writeJobError(w http.ResponseWriter, id string, err error) {
+	switch {
+	case errors.Is(err, ErrJobNotFound):
+		http.Error(w, fmt.Sprintf("job %s not found", id), http.StatusNotFound)
+	case errors.Is(err, ErrInvalidConfig):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	default:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 func (d *Daemon) handleListJobs(w http.ResponseWriter, r *http.Request) {
