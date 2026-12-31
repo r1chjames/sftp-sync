@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/r1chjames/sftp-sync/internal/apiclient"
 	"github.com/r1chjames/sftp-sync/internal/daemon"
 	"github.com/r1chjames/sftp-sync/internal/humanize"
+	"github.com/r1chjames/sftp-sync/internal/selfmanage"
 )
 
 // Exit codes. Usage errors are separated from request failures so scripts can
@@ -37,6 +39,10 @@ type jobClient interface {
 // version is stamped at release time via -X main.version.
 var version = "dev"
 
+// selfmanageEnvForCLI is replaced in tests so lifecycle commands never touch
+// the real machine.
+var selfmanageEnvForCLI = selfmanage.DefaultEnv
+
 const usageText = `usage: sftpsync <command> [args]
 
 commands:
@@ -48,6 +54,10 @@ commands:
   resume <id>         clear the paused state and scan immediately
   remove <id>         stop and remove a job
   stop                shut down the daemon
+  upgrade [--version <tag>] [--check]
+                      upgrade sftpsync and sftpsyncd from GitHub releases
+  uninstall [--purge] [--yes]
+                      remove sftpsync and its service (--purge deletes data)
   version             print the client version
 
 exit codes:
@@ -129,11 +139,88 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 		fmt.Fprintln(stdout, "daemon shutting down")
 		return exitOK
 
+	case "upgrade":
+		return runUpgrade(args[1:], stdout, stderr)
+
+	case "uninstall":
+		return runUninstall(args[1:], stdout, stderr, c)
+
 	default:
 		fmt.Fprintf(stderr, "unknown command: %s\n", command)
 		fmt.Fprint(stderr, usageText)
 		return exitUsage
 	}
+}
+
+func runUpgrade(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var targetVersion string
+	var check bool
+	fs.StringVar(&targetVersion, "version", "", "release tag to install")
+	fs.BoolVar(&check, "check", false, "report whether an update is available")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, usageText)
+			return exitOK
+		}
+		fmt.Fprintf(stderr, "upgrade: %v\n", err)
+		return usageError(stderr, "upgrade [--version <tag>] [--check]")
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "upgrade: unexpected argument: %s\n", fs.Arg(0))
+		return usageError(stderr, "upgrade [--version <tag>] [--check]")
+	}
+
+	env := selfmanageEnvForCLI()
+	env.Version = version
+	env.Stdout = stdout
+	env.Stderr = stderr
+	if err := selfmanage.Upgrade(env, selfmanage.UpgradeOptions{
+		Version: targetVersion,
+		Check:   check,
+	}); err != nil {
+		return failedf(stderr, "%s", err)
+	}
+	return exitOK
+}
+
+func runUninstall(args []string, stdout, stderr io.Writer, c jobClient) int {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var purge, yes bool
+	fs.BoolVar(&purge, "purge", false, "also remove data and config directories")
+	fs.BoolVar(&yes, "yes", false, "confirm --purge without prompting")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, usageText)
+			return exitOK
+		}
+		fmt.Fprintf(stderr, "uninstall: %v\n", err)
+		return usageError(stderr, "uninstall [--purge] [--yes]")
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "uninstall: unexpected argument: %s\n", fs.Arg(0))
+		return usageError(stderr, "uninstall [--purge] [--yes]")
+	}
+
+	env := selfmanageEnvForCLI()
+	env.Version = version
+	env.Stdout = stdout
+	env.Stderr = stderr
+	if c != nil {
+		env.Shutdown = c.Shutdown
+	}
+	if err := selfmanage.Uninstall(env, selfmanage.UninstallOptions{
+		Purge: purge,
+		Yes:   yes,
+	}); err != nil {
+		if errors.Is(err, selfmanage.ErrUninstallCancelled) {
+			return failedf(stderr, "uninstall cancelled; nothing was removed (pass --yes to skip the prompt)")
+		}
+		return failedf(stderr, "%s", err)
+	}
+	return exitOK
 }
 
 func controlJob(c jobClient, action, id string) (daemon.JobResponse, error) {
