@@ -303,3 +303,258 @@ func TestLoadGroupSidecars(t *testing.T) {
 		t.Fatal("zero-value ShouldGroupSidecars() = false, want true")
 	}
 }
+
+func secretTestConfig(fields ...string) string {
+	var contents strings.Builder
+	contents.WriteString("sftp:\n  host: example.com\n  user: test\n  remote_path: /photos\n")
+	for _, field := range fields {
+		contents.WriteString("  ")
+		contents.WriteString(field)
+		contents.WriteByte('\n')
+	}
+	contents.WriteString("local_path: /tmp/sync\n")
+	return contents.String()
+}
+
+func writeSecretTestConfig(t *testing.T, contents string, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod config: %v", err)
+	}
+	return path
+}
+
+func unsetSecretTestEnv(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "placeholder")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatalf("unset %s: %v", name, err)
+	}
+}
+
+func TestLoadExpandsPasswordEnvironmentWithoutTrimmingSpaces(t *testing.T) {
+	const envName = "SFTP_SYNC_CONFIG_TEST_PASSWORD_VALUE"
+	const want = "  p@ss word with spaces  "
+	t.Setenv(envName, want)
+
+	path := writeSecretTestConfig(t, secretTestConfig(`password: "${`+envName+`}"`), 0600)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SFTP.Password != want {
+		t.Fatalf("password = %q, want %q", cfg.SFTP.Password, want)
+	}
+}
+
+func TestLoadExpandsSecretFilePathsAndLoadsKeychainFields(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	t.Run("file paths expand home and environment", func(t *testing.T) {
+		const passwordEnv = "SFTP_SYNC_CONFIG_TEST_PASSWORD_FILE_VALUE"
+		const passphraseEnv = "SFTP_SYNC_CONFIG_TEST_PASSPHRASE_FILE_VALUE"
+		t.Setenv(passwordEnv, "current")
+		t.Setenv(passphraseEnv, "current")
+
+		path := writeSecretTestConfig(t, secretTestConfig(
+			`password_file: "~/passwords/${`+passwordEnv+`}"`,
+			`passphrase_file: "~/passphrases/${`+passphraseEnv+`}"`,
+		), 0600)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if want := filepath.Join(home, "passwords/current"); cfg.SFTP.PasswordFile != want {
+			t.Fatalf("password_file = %q, want %q", cfg.SFTP.PasswordFile, want)
+		}
+		if want := filepath.Join(home, "passphrases/current"); cfg.SFTP.PassphraseFile != want {
+			t.Fatalf("passphrase_file = %q, want %q", cfg.SFTP.PassphraseFile, want)
+		}
+	})
+
+	t.Run("keychain references load without conflicts", func(t *testing.T) {
+		path := writeSecretTestConfig(t, secretTestConfig(
+			"password_keychain: service/password-account",
+			"passphrase_keychain: service/passphrase-account",
+		), 0600)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.SFTP.PasswordKeychain != "service/password-account" {
+			t.Fatalf("password_keychain = %q", cfg.SFTP.PasswordKeychain)
+		}
+		if cfg.SFTP.PassphraseKeychain != "service/passphrase-account" {
+			t.Fatalf("passphrase_keychain = %q", cfg.SFTP.PassphraseKeychain)
+		}
+	})
+}
+
+func TestLoadMissingSecretEnvironmentVariable(t *testing.T) {
+	const canary = "secret-looking-canary-do-not-leak"
+	tests := []struct {
+		name    string
+		field   string
+		missing string
+		extra   string
+	}{
+		{
+			name:    "password",
+			field:   "password",
+			missing: "SFTP_SYNC_CONFIG_TEST_MISSING_PASSWORD",
+			extra:   `password_file: "/tmp/` + canary + `"`,
+		},
+		{
+			name:    "password file",
+			field:   "password_file",
+			missing: "SFTP_SYNC_CONFIG_TEST_MISSING_PASSWORD_FILE",
+			extra:   `password: "` + canary + `"`,
+		},
+		{
+			name:    "passphrase file",
+			field:   "passphrase_file",
+			missing: "SFTP_SYNC_CONFIG_TEST_MISSING_PASSPHRASE_FILE",
+			extra:   `password: "` + canary + `"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			unsetSecretTestEnv(t, tt.missing)
+			path := writeSecretTestConfig(t, secretTestConfig(
+				tt.field+`: "${`+tt.missing+`}"`,
+				tt.extra,
+			), 0600)
+
+			_, err := Load(path)
+			if err == nil {
+				t.Fatal("Load succeeded with an unset environment variable")
+			}
+			if !strings.Contains(err.Error(), tt.missing) {
+				t.Fatalf("error = %q, want variable name %q", err, tt.missing)
+			}
+			if strings.Contains(err.Error(), canary) {
+				t.Fatalf("error contains secret-looking value: %q", err)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsConflictingSecretSources(t *testing.T) {
+	tests := []struct {
+		name      string
+		configure func(*Config)
+	}{
+		{
+			name: "password and password file",
+			configure: func(cfg *Config) {
+				cfg.SFTP.Password = "secret"
+				cfg.SFTP.PasswordFile = "/tmp/password"
+			},
+		},
+		{
+			name: "password and password keychain",
+			configure: func(cfg *Config) {
+				cfg.SFTP.Password = "secret"
+				cfg.SFTP.PasswordKeychain = "service/account"
+			},
+		},
+		{
+			name: "password file and password keychain",
+			configure: func(cfg *Config) {
+				cfg.SFTP.PasswordFile = "/tmp/password"
+				cfg.SFTP.PasswordKeychain = "service/account"
+			},
+		},
+		{
+			name: "passphrase file and passphrase keychain",
+			configure: func(cfg *Config) {
+				cfg.SFTP.PassphraseFile = "/tmp/passphrase"
+				cfg.SFTP.PassphraseKeychain = "service/account"
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := baseConfig()
+			tt.configure(cfg)
+			err := cfg.validate()
+			if err == nil {
+				t.Fatal("validate succeeded with conflicting secret sources")
+			}
+			if !strings.Contains(err.Error(), "set only one") {
+				t.Fatalf("error = %q, want %q", err, "set only one")
+			}
+		})
+	}
+}
+
+func TestLoadSecretWarnings(t *testing.T) {
+	t.Run("literal password and permissive config warn without leaking", func(t *testing.T) {
+		const password = "literal-secret-canary"
+		path := writeSecretTestConfig(t, secretTestConfig(`password: "`+password+`"`), 0644)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+
+		warnings := strings.Join(cfg.Warnings(), "\n")
+		for _, want := range []string{"plaintext", "sftp.password", "permissions"} {
+			if !strings.Contains(warnings, want) {
+				t.Errorf("warnings = %q, want mention of %q", warnings, want)
+			}
+		}
+		if strings.Contains(warnings, password) {
+			t.Fatalf("warnings contain password value: %q", warnings)
+		}
+	})
+
+	t.Run("environment password and private config do not warn", func(t *testing.T) {
+		const envName = "SFTP_SYNC_CONFIG_TEST_WARNING_PASSWORD"
+		t.Setenv(envName, "expanded-secret-canary")
+		path := writeSecretTestConfig(t, secretTestConfig(`password: "${`+envName+`}"`), 0600)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if warnings := cfg.Warnings(); len(warnings) != 0 {
+			t.Fatalf("warnings = %v, want none", warnings)
+		}
+	})
+}
+
+func TestCheckFilePermissionsForSecretConfigs(t *testing.T) {
+	tests := []struct {
+		name         string
+		mode         os.FileMode
+		wantWarnings bool
+	}{
+		{name: "0644", mode: 0644, wantWarnings: true},
+		{name: "0600", mode: 0600, wantWarnings: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("config"), tt.mode); err != nil {
+				t.Fatalf("write file: %v", err)
+			}
+			if err := os.Chmod(path, tt.mode); err != nil {
+				t.Fatalf("chmod file: %v", err)
+			}
+			warnings := CheckFilePermissions(path)
+			if tt.wantWarnings && len(warnings) == 0 {
+				t.Fatal("CheckFilePermissions returned no warnings for 0644")
+			}
+			if !tt.wantWarnings && len(warnings) != 0 {
+				t.Fatalf("CheckFilePermissions returned %v for 0600", warnings)
+			}
+		})
+	}
+}

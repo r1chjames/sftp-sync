@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/r1chjames/sftp-sync/internal/secrets"
 	"gopkg.in/yaml.v3"
 )
 
@@ -14,6 +15,10 @@ type SFTPConfig struct {
 	Port                  int    `yaml:"port"`
 	User                  string `yaml:"user"`
 	Password              string `yaml:"password"`
+	PasswordFile          string `yaml:"password_file"`
+	PasswordKeychain      string `yaml:"password_keychain"`
+	PassphraseFile        string `yaml:"passphrase_file"`
+	PassphraseKeychain    string `yaml:"passphrase_keychain"`
 	KeyPath               string `yaml:"key_path"`
 	RemotePath            string `yaml:"remote_path"`
 	InsecureIgnoreHostKey bool   `yaml:"insecure_ignore_host_key"`
@@ -63,6 +68,9 @@ type Config struct {
 	LocalPath string     `yaml:"local_path"`
 	Sync      SyncConfig `yaml:"sync"`
 	StatePath string     `yaml:"state_path"`
+
+	configPath      string
+	passwordFromEnv bool
 }
 
 func Load(path string) (*Config, error) {
@@ -83,9 +91,28 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 
+	raw := cfg.SFTP.Password
+	cfg.passwordFromEnv = raw != "" && strings.Contains(raw, "${")
+
+	cfg.SFTP.Password, err = secrets.ExpandEnvStrict(cfg.SFTP.Password)
+	if err != nil {
+		return nil, fmt.Errorf("sftp.password: %w", err)
+	}
+	cfg.SFTP.PasswordFile, err = secrets.ExpandEnvStrict(cfg.SFTP.PasswordFile)
+	if err != nil {
+		return nil, fmt.Errorf("sftp.password_file: %w", err)
+	}
+	cfg.SFTP.PassphraseFile, err = secrets.ExpandEnvStrict(cfg.SFTP.PassphraseFile)
+	if err != nil {
+		return nil, fmt.Errorf("sftp.passphrase_file: %w", err)
+	}
+
+	cfg.configPath = path
 	cfg.Name = strings.TrimSpace(cfg.Name)
 	cfg.LocalPath = ExpandHome(cfg.LocalPath)
 	cfg.SFTP.KeyPath = ExpandHome(cfg.SFTP.KeyPath)
+	cfg.SFTP.PasswordFile = ExpandHome(cfg.SFTP.PasswordFile)
+	cfg.SFTP.PassphraseFile = ExpandHome(cfg.SFTP.PassphraseFile)
 	if cfg.StatePath == "" {
 		cfg.StatePath = ExpandHome("~/.local/share/sftpsync/manifest.json")
 	} else {
@@ -104,6 +131,13 @@ func (c *Config) validate() error {
 	}
 	if c.SFTP.RemotePath == "" {
 		return fmt.Errorf("sftp.remote_path is required")
+	}
+	if (c.SFTP.Password != "" && (c.SFTP.PasswordFile != "" || c.SFTP.PasswordKeychain != "")) ||
+		(c.SFTP.PasswordFile != "" && c.SFTP.PasswordKeychain != "") {
+		return fmt.Errorf("sftp: set only one of password, password_file, password_keychain")
+	}
+	if c.SFTP.PassphraseFile != "" && c.SFTP.PassphraseKeychain != "" {
+		return fmt.Errorf("sftp: set only one of passphrase_file, passphrase_keychain")
 	}
 	if c.LocalPath == "" {
 		return fmt.Errorf("local_path is required")
@@ -157,6 +191,27 @@ func (c *Config) validate() error {
 		c.Sync.GroupSidecars = &defaultGroupSidecars
 	}
 	return nil
+}
+
+// Warnings reports security issues without including secret values.
+func (c *Config) Warnings() []string {
+	var warnings []string
+	if c.SFTP.Password != "" && !c.passwordFromEnv {
+		warnings = append(warnings, "sftp.password is set as plaintext; use ${ENV_VAR}, sftp.password_file, or sftp.password_keychain")
+	}
+	if c.configPath != "" {
+		warnings = append(warnings, CheckFilePermissions(c.configPath)...)
+	}
+	return warnings
+}
+
+// CheckFilePermissions warns when path is accessible by group or other users.
+func CheckFilePermissions(path string) []string {
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s has permissions %04o; run chmod 600 %s to restrict access", path, info.Mode().Perm(), path)}
 }
 
 // ExpandHome replaces a leading ~ with the current user's home directory.
