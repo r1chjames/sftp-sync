@@ -37,7 +37,7 @@ This installs `sftpsyncd` and `sftpsync` to `/usr/local/bin`. On macOS it also i
 To install a specific version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/r1chjames/sftp-sync/main/install.sh | bash -s v0.1.8
+curl -fsSL https://raw.githubusercontent.com/r1chjames/sftp-sync/main/install.sh | bash -s v0.1.11
 ```
 
 ### Build from source
@@ -321,10 +321,13 @@ sftpsync/
 ├── cmd/
 │   ├── sftpsyncd/main.go         # daemon binary
 │   ├── sftpsync/main.go          # CLI client binary
-│   └── sftpsyncbar/              # macOS menu-bar app
-│       ├── status.go             # pure status/refresh logic (cross-platform)
+│   └── sftpsyncbar/              # macOS menu-bar app (darwin + cgo)
+│       ├── main.go               # systray entry point
 │       ├── menu.go               # systray menu construction
-│       └── refresh.go            # adaptive polling
+│       ├── refresh.go            # adaptive polling
+│       ├── daemon_manager.go     # daemon start/stop
+│       ├── icon.go + icon.png    # embedded template icon
+│       └── Info.plist            # app bundle metadata
 ├── internal/
 │   ├── apiclient/client.go       # HTTP-over-Unix-socket client
 │   ├── config/config.go          # YAML config loading and validation
@@ -332,10 +335,20 @@ sftpsync/
 │   │   ├── daemon.go             # job registry, lifecycle management
 │   │   ├── api.go                # HTTP API over Unix socket
 │   │   └── job.go                # Job type and JSON response types
+│   ├── exif/exif.go              # EXIF DateTimeOriginal extraction
 │   ├── humanize/humanize.go      # byte, percentage, and phase formatting
+│   ├── menubar/menubar.go        # cross-platform status/refresh logic
 │   ├── sftp/client.go            # SSH/SFTP connection, walk, download
 │   ├── state/manifest.go         # per-job sync state (JSON)
-│   └── syncer/syncer.go          # poll loop, diff logic, worker pool
+│   ├── syncer/
+│   │   ├── syncer.go             # poll loop, diff logic, worker pool
+│   │   ├── destination.go        # folder layout and collision policy
+│   │   ├── retry.go              # transient-failure retries and backoff
+│   │   ├── staging.go            # stale staging-file cleanup
+│   │   ├── verify.go             # adoption and checksum verification
+│   │   ├── disk_unix.go          # free-space check (Linux/macOS)
+│   │   └── disk_other.go         # free-space fallback (other platforms)
+│   └── verify/verify.go          # streaming SHA-256 hashing
 └── config.yaml.example
 ```
 
@@ -376,6 +389,10 @@ rather than hiding them silently.
 
 ## Roadmap
 
-- [ ] Structured logging
-- [ ] Deletion sync (remove local files deleted on remote)
-- [ ] Hash-based change detection fallback (for servers with unreliable mtimes)
+Completed: Milestones 1–4 shipped in `v0.1.11`, including `verify: sha256`
+content-hash detection for servers with unreliable mtimes.
+
+Open work — Milestones 5–9 (install/packaging, onboarding/configuration, photo
+workflows, local Web UI & tray polish, launch readiness) and explicitly gated
+future ideas such as remote-deletion sync — is tracked in
+[`docs/github-issues-roadmap.md`](docs/github-issues-roadmap.md) and on GitHub.
