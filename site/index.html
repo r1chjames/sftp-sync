@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>sftpsync — Local-first SFTP photo sync</title>
+  <meta name="description" content="sftpsync is a lightweight Go daemon that pulls new photos from cameras, phones, and NAS onto your own disk — atomically and sorted by capture date.">
+  <link rel="icon" type="image/svg+xml" href="assets/logo-mark.svg">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="sftpsync">
+  <meta property="og:title" content="sftpsync — Your photos, synced home.">
+  <meta property="og:description" content="Local-first SFTP photo sync for macOS and Linux. Pull new shots from cameras, phones, and NAS onto your own disk — atomically, sorted by capture date.">
+  <meta property="og:url" content="https://r1chjames.github.io/sftp-sync/">
+  <meta property="og:image" content="https://r1chjames.github.io/sftp-sync/assets/og-card.svg">
+  <meta property="og:image:type" content="image/svg+xml">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="sftpsync — local-first SFTP photo sync: pull new photos from cameras, phones, and NAS onto your own disk.">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="sftpsync — Your photos, synced home.">
+  <meta name="twitter:description" content="Local-first SFTP photo sync for macOS and Linux. Pull new shots from cameras, phones, and NAS onto your own disk — atomically, sorted by capture date.">
+  <meta name="twitter:image" content="https://r1chjames.github.io/sftp-sync/assets/og-card.svg">
+  <meta name="twitter:image:alt" content="sftpsync — local-first SFTP photo sync">
+
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="sftpsync home">
+        <img class="brand-logo" src="assets/logo.svg" alt="sftpsync" width="260" height="64">
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#how-it-works">How it works</a>
+        <a href="#install">Install</a>
+        <a href="#features">Features</a>
+        <a href="#previews">Previews</a>
+        <a href="#faq">FAQ</a>
+        <a class="nav-external" href="https://github.com/r1chjames/sftp-sync" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Local-first SFTP photo sync</p>
+          <h1 id="hero-title">Your photos, synced home.</h1>
+          <p class="lead">sftpsync pulls new shots from cameras, phones, and NAS onto your own disk — atomically, sorted by capture date, and entirely under your control.</p>
+          <div class="actions">
+            <a class="btn btn-primary" href="#install">Install sftpsync</a>
+            <a class="btn btn-secondary" href="https://github.com/r1chjames/sftp-sync#readme" rel="noopener">Read the docs</a>
+          </div>
+          <div class="hero-install">
+            <span class="hero-install-label">One-line install</span>
+            <div class="code-row">
+              <code id="hero-install-command">curl -fsSL https://raw.githubusercontent.com/r1chjames/sftp-sync/main/install.sh | bash</code>
+              <button type="button" class="copy-button" data-copy="hero-install-command" hidden>Copy</button>
+            </div>
+          </div>
+          <p class="hero-note">macOS and Linux · No cloud account · No open ports</p>
+        </div>
+
+        <!-- Product preview: #63 will replace this mockup inside [data-slot="screenshot-hero"]. -->
+        <figure class="product-preview hero-preview" data-slot="screenshot-hero">
+          <div class="window" role="img" aria-label="Product preview of the sftpsync local Web UI dashboard: a sidebar with Dashboard, Add Job, Activity, Logs, and Diagnostics; two jobs, one downloading at 42 percent with 18 of 64 files and current file IMG_0042.CR3, and one paused job.">
+            <div class="window-bar">
+              <span class="window-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span class="window-title">sftpsync — local Web UI</span>
+              <span class="badge badge-local">127.0.0.1</span>
+            </div>
+            <div class="mock-dashboard">
+              <aside class="mock-sidebar" aria-hidden="true">
+                <div class="mock-brand">
+                  <img src="assets/logo-mark.svg" alt="" width="24" height="24">
+                  <span>sftpsync</span>
+                </div>
+                <ul class="mock-nav">
+                  <li class="is-active">Dashboard</li>
+                  <li>Add Job</li>
+                  <li>Activity</li>
+                  <li>Logs</li>
+                  <li>Diagnostics</li>
+                </ul>
+                <span class="mock-status"><span class="dot dot-ok"></span>Daemon connected</span>
+              </aside>
+              <div class="mock-main" aria-hidden="true">
+                <div class="mock-heading">
+                  <h2>Dashboard</h2>
+                  <span class="badge badge-live">Live</span>
+                </div>
+                <div class="mock-job">
+                  <div class="mock-job-head">
+                    <div>
+                      <p class="mock-job-name">Field SSD</p>
+                      <p class="mock-job-path">/Volumes/Photos/2024</p>
+                    </div>
+                    <span class="badge badge-active">Downloading</span>
+                  </div>
+                  <div class="progress" aria-hidden="true"><span style="width: 42%"></span></div>
+                  <p class="mock-job-meta"><strong>42%</strong> · 18 of 64 files · 1.4 MB of 5.0 MB</p>
+                  <p class="mock-job-file">Current file: <code>IMG_0042.CR3</code></p>
+                </div>
+                <div class="mock-job">
+                  <div class="mock-job-head">
+                    <div>
+                      <p class="mock-job-name">iPhone backup</p>
+                      <p class="mock-job-path">~/Pictures/iPhone</p>
+                    </div>
+                    <span class="badge badge-paused">Paused</span>
+                  </div>
+                  <p class="mock-job-meta">Last sync: today at 09:40 · 64 files up to date</p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <figcaption class="preview-caption"><span class="preview-tag">Product preview</span> Local Web UI dashboard — runs on <code>127.0.0.1</code> only.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="how-it-works" aria-labelledby="how-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title">Three steps from source to sorted library.</h2>
+          <p>One small daemon, one YAML job per source, and files that are checked before they are committed.</p>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="step-number" aria-hidden="true">1</span>
+            <h3>Point it at your source.</h3>
+            <p>Add one small YAML job with your SFTP host, remote path, and local destination. Password file, key, ssh-agent, or OS keychain — your choice.</p>
+          </li>
+          <li class="step">
+            <span class="step-number" aria-hidden="true">2</span>
+            <h3>Let it scan and download.</h3>
+            <p>sftpsync polls on your interval, downloads with bounded workers, verifies each file, and commits it with an atomic rename.</p>
+          </li>
+          <li class="step">
+            <span class="step-number" aria-hidden="true">3</span>
+            <h3>Find your photos organised.</h3>
+            <p>Originals land sorted by EXIF capture date, with RAW, JPEG, Live Photos, and sidecars kept together.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="install" aria-labelledby="install-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Install</p>
+          <h2 id="install-title">Get sftpsync running on your machine.</h2>
+          <p>The install script downloads the latest GitHub Release, verifies its SHA-256 checksum, and installs <code>sftpsync</code> and <code>sftpsyncd</code>. Prefer to build it yourself? The source tab has the commands.</p>
+        </div>
+
+        <div class="install-card">
+          <div class="tablist" role="tablist" aria-label="Install methods">
+            <button type="button" role="tab" id="tab-macos" aria-controls="panel-macos" aria-selected="true" tabindex="0">macOS</button>
+            <button type="button" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1">Linux</button>
+            <button type="button" role="tab" id="tab-source" aria-controls="panel-source" aria-selected="false" tabindex="-1">From source</button>
+            <button type="button" role="tab" id="tab-homebrew" aria-controls="panel-homebrew" aria-selected="false" tabindex="-1">Homebrew</button>
+          </div>
+
+          <div class="tab-panel" id="panel-macos" role="tabpanel" aria-labelledby="tab-macos" tabindex="0">
+            <p>Installs <code>sftpsyncd</code> and <code>sftpsync</code> to <code>/usr/local/bin</code>, verifies the release archive against its SHA-256 checksum, and registers a LaunchAgent so the daemon starts at login. On Apple Silicon it also installs the <code>sftpsyncbar</code> menu-bar app to <code>/Applications</code>. Pass <code>--no-gui</code> or <code>--no-service</code> to skip the app or login service.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span class="code-label">Terminal</span>
+                <button type="button" class="copy-button" data-copy="install-macos-command" hidden>Copy</button>
+              </div>
+              <pre><code id="install-macos-command">curl -fsSL https://raw.githubusercontent.com/r1chjames/sftp-sync/main/install.sh | bash</code></pre>
+            </div>
+            <p class="panel-note">To install a specific release tag, append <code>-s v0.1.11</code> to the piped command.</p>
+          </div>
+
+          <div class="tab-panel" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux" tabindex="0" hidden>
+            <p>Installs <code>sftpsyncd</code> and <code>sftpsync</code> to <code>/usr/local/bin</code>, verifies the release archive against its SHA-256 checksum, and when a systemd user session is available enables <code>sftpsyncd.service</code> so the daemon starts at login. Logs are available with <code>journalctl --user -u sftpsyncd -f</code>.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span class="code-label">Terminal</span>
+                <button type="button" class="copy-button" data-copy="install-linux-command" hidden>Copy</button>
+              </div>
+              <pre><code id="install-linux-command">curl -fsSL https://raw.githubusercontent.com/r1chjames/sftp-sync/main/install.sh | bash</code></pre>
+            </div>
+            <p class="panel-note">The optional <code>sftpsynctray</code> desktop tray companion is built from source and needs <code>libgtk-3-dev</code> and <code>libayatana-appindicator3-dev</code>; see the From source tab.</p>
+          </div>
+
+          <div class="tab-panel" id="panel-source" role="tabpanel" aria-labelledby="tab-source" tabindex="0" hidden>
+            <p>Requires a Go toolchain matching <code>go.mod</code>. The daemon and CLI build with no cgo; the Linux tray needs GTK and AppIndicator development headers, and the macOS menu-bar app builds on macOS with Xcode command line tools.</p>
+            <div class="code-block">
+              <div class="code-header">
+                <span class="code-label">Build from a clone</span>
+                <button type="button" class="copy-button" data-copy="source-clone-command" hidden>Copy</button>
+              </div>
+              <pre><code id="source-clone-command">git clone https://github.com/r1chjames/sftp-sync.git
+cd sftp-sync
+go build -o sftpsyncd ./cmd/sftpsyncd
+go build -o sftpsync ./cmd/sftpsync</code></pre>
+            </div>
+            <div class="code-block">
+              <div class="code-header">
+                <span class="code-label">Install the two binaries with <code>go install</code></span>
+                <button type="button" class="copy-button" data-copy="source-install-command" hidden>Copy</button>
+              </div>
+              <pre><code id="source-install-command">go install github.com/r1chjames/sftp-sync/cmd/sftpsyncd@latest
+go install github.com/r1chjames/sftp-sync/cmd/sftpsync@latest</code></pre>
+            </div>
+            <div class="code-block">
+              <div class="code-header">
+                <span class="code-label">Optional desktop companions</span>
+                <button type="button" class="copy-button" data-copy="source-tray-command" hidden>Copy</button>
+              </div>
+              <pre><code id="source-tray-command"># Linux tray companion (Debian/Ubuntu package names)
+sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
+CGO_ENABLED=1 go build -o sftpsynctray ./cmd/sftpsynctray
+
+# macOS menu-bar app (darwin only)
+CGO_ENABLED=1 go build -o sftpsyncbar ./cmd/sftpsyncbar</code></pre>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="panel-homebrew" role="tabpanel" aria-labelledby="tab-homebrew" tabindex="0" hidden>
+            <div class="notice" role="note">
+              <p class="notice-label">Coming soon</p>
+              <p>The Homebrew formula is not published yet; it is tracked in <a href="https://github.com/r1chjames/sftp-sync/issues/35" rel="noopener">issue #35</a> and waits on the tap repository. A <code>brew install</code> command will appear here once the tap is live.</p>
+            </div>
+            <p>In the meantime, the <code>install.sh</code> command in the macOS and Linux tabs installs the same release binaries and verifies their SHA-256 checksums.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Features</p>
+          <h2 id="features-title">Built for photo libraries, not generic file copies.</h2>
+          <p>Every transfer is written safely, checked against the server, and placed where you can find it later.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <h3>Atomic writes, always.</h3>
+            <p>Every file is written to a temporary name and renamed into place — no half-finished originals in your library.</p>
+          </article>
+          <article class="feature-card">
+            <h3>EXIF-aware folders.</h3>
+            <p>Organise by year, month, or day using <code>DateTimeOriginal</code> from JPEG and RAW, plus HEIC, Canon CR3, and MOV/MP4 capture dates. Falls back to the remote folder when a date is missing.</p>
+          </article>
+          <article class="feature-card">
+            <h3>RAW + JPEG stay together.</h3>
+            <p>Sidecars and same-name files from a remote folder are grouped into one dated folder — including Live Photo pairs such as <code>IMG_5678.HEIC</code> and <code>IMG_5678.MOV</code>.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Verify what you have.</h3>
+            <p>Size-based verification by default, with optional SHA-256 comparison for files you cannot afford to re-download.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Multiple independent jobs.</h3>
+            <p>Each source has its own YAML config, interval, extension filters, include and exclude globs, date-range bounds, collision policy, bandwidth cap, and quiet hours.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Bandwidth cap and quiet hours.</h3>
+            <p>Set a per-job transfer rate and a schedule window so downloads stay out of the way of calls, backups, or working hours.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Pause and resume, durably.</h3>
+            <p>Pausing stops new work without corrupting in-flight downloads, and the paused state survives daemon restarts.</p>
+          </article>
+          <article class="feature-card">
+            <h3>See everything live.</h3>
+            <p>Phase, file and byte progress, current file, last success, and errors in the CLI, macOS menu bar, Linux tray, or local Web UI.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Local-first security.</h3>
+            <p>The daemon listens on a Unix socket only, mode <code>0600</code>; the Web UI binds to <code>127.0.0.1</code>; SSH host keys are checked against <code>known_hosts</code>; there is no cloud account or telemetry.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="previews" aria-labelledby="previews-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Interfaces</p>
+          <h2 id="previews-title">One daemon, four ways to see it.</h2>
+          <p>Run jobs from the CLI, watch them in the local Web UI, or control them from the macOS menu bar and Linux tray. Every view talks to the same daemon over the Unix socket.</p>
+        </div>
+
+        <div class="preview-grid">
+          <!-- #63: replace the mockup inside [data-slot="screenshot-cli"] with a real CLI screenshot or demo still. -->
+          <figure class="preview-card" data-slot="screenshot-cli">
+            <div class="preview-surface">
+              <div class="terminal" role="img" aria-label="Terminal preview of sftpsync status showing a downloading job at 18 of 64 files and current file IMG_0042.CR3.">
+                <p class="terminal-line"><span class="terminal-prompt">$</span> sftpsync status abc12345</p>
+                <p class="terminal-line">id:           abc12345</p>
+                <p class="terminal-line">phase:        downloading</p>
+                <p class="terminal-line">paused:       no</p>
+                <p class="terminal-line">batch:        18/64 complete, 0 failed, 46 remaining</p>
+                <p class="terminal-line">bytes:        1.4 MB of 5.0 MB (28%)</p>
+                <p class="terminal-line">current file: <span class="terminal-accent">IMG_0042.CR3</span></p>
+                <p class="terminal-line terminal-muted">last success: 2024-06-15 11:00:05</p>
+              </div>
+            </div>
+            <figcaption>
+              <h3>CLI</h3>
+              <p><code>sftpsync status</code>, <code>sync</code>, <code>pause</code>, and <code>resume</code> script cleanly against the daemon. Run <code>sftpsync ui</code> to open the local Web UI.</p>
+              <span class="preview-tag">Product preview</span>
+            </figcaption>
+          </figure>
+
+          <!-- #63: replace the mockup inside [data-slot="screenshot-webui"] with a real Web UI dashboard screenshot. -->
+          <figure class="preview-card" data-slot="screenshot-webui">
+            <div class="preview-surface">
+              <div class="mini-window" role="img" aria-label="Product preview of the local Web UI showing a job card with a 42 percent progress bar and a second paused job.">
+                <div class="mini-window-bar">
+                  <span class="mock-brand"><img src="assets/logo-mark.svg" alt="" width="18" height="18"><span>sftpsync</span></span>
+                  <span class="badge badge-local">127.0.0.1</span>
+                </div>
+                <div class="mini-window-body">
+                  <div class="mini-tabs" aria-hidden="true"><span class="is-active">Dashboard</span><span>Activity</span><span>Logs</span><span>Diagnostics</span></div>
+                  <div class="mini-job">
+                    <div class="mock-job-head">
+                      <div>
+                        <p class="mock-job-name">Field SSD</p>
+                        <p class="mock-job-path">/Volumes/Photos/2024</p>
+                      </div>
+                      <span class="badge badge-active">Downloading</span>
+                    </div>
+                    <div class="progress" aria-hidden="true"><span style="width: 42%"></span></div>
+                    <p class="mock-job-meta">42% · <code>IMG_0042.CR3</code></p>
+                  </div>
+                  <div class="mini-job">
+                    <div class="mock-job-head">
+                      <div>
+                        <p class="mock-job-name">iPhone backup</p>
+                        <p class="mock-job-path">~/Pictures/iPhone</p>
+                      </div>
+                      <span class="badge badge-paused">Paused</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <figcaption>
+              <h3>Local Web UI</h3>
+              <p>Start it with <code>sftpsync ui</code>. It opens on loopback with a per-session token and shows live job progress, controls, and logs on macOS and Linux.</p>
+              <span class="preview-tag">Product preview</span>
+            </figcaption>
+          </figure>
+
+          <!-- #63: replace the mockup inside [data-slot="screenshot-macos"] with a real sftpsyncbar menu screenshot. -->
+          <figure class="preview-card" data-slot="screenshot-macos">
+            <div class="preview-surface preview-surface-centered">
+              <div class="menu-mock" role="img" aria-label="Product preview of the sftpsyncbar macOS menu-bar menu with a job row, progress bar, and Pause, Sync Now, Reveal Destination in Finder, and Open Dashboard actions.">
+                <p class="menu-heading">sftpsync</p>
+                <p class="menu-item menu-status"><span class="dot dot-ok"></span>Daemon: Running</p>
+                <div class="menu-separator" role="presentation"></div>
+                <p class="menu-job-name">Field SSD</p>
+                <p class="menu-item">Downloading · 18 of 64 files · 42%</p>
+                <div class="progress" aria-hidden="true"><span style="width: 42%"></span></div>
+                <p class="menu-item menu-muted">IMG_0042.CR3</p>
+                <p class="menu-item menu-indent">Pause</p>
+                <p class="menu-item menu-indent">Sync Now</p>
+                <p class="menu-item menu-indent">Reveal Destination in Finder</p>
+                <div class="menu-separator" role="presentation"></div>
+                <p class="menu-job-name">iPhone backup</p>
+                <p class="menu-item menu-muted">Paused · last success 09:40</p>
+                <p class="menu-item menu-indent">Resume</p>
+                <div class="menu-separator" role="presentation"></div>
+                <p class="menu-item">Open Dashboard…</p>
+                <p class="menu-item">Refresh Status</p>
+                <p class="menu-item">Quit</p>
+              </div>
+            </div>
+            <figcaption>
+              <h3>macOS menu bar</h3>
+              <p><code>sftpsyncbar</code> shows every job in the menu bar with progress, errors, and per-job pause, resume, sync, and reveal controls. Installed by <code>install.sh</code> on Apple Silicon.</p>
+              <span class="preview-tag">Product preview</span>
+            </figcaption>
+          </figure>
+
+          <!-- #63: replace the mockup inside [data-slot="screenshot-linux"] with a real sftpsynctray tray menu screenshot. -->
+          <figure class="preview-card" data-slot="screenshot-linux">
+            <div class="preview-surface preview-surface-centered">
+              <div class="menu-mock" role="img" aria-label="Product preview of the sftpsynctray Linux tray menu with a job row, Open Destination, Open Dashboard, and Refresh Status actions.">
+                <p class="menu-heading">sftpsync</p>
+                <p class="menu-item menu-status"><span class="dot dot-ok"></span>Daemon: Running</p>
+                <div class="menu-separator" role="presentation"></div>
+                <p class="menu-job-name">Field SSD</p>
+                <p class="menu-item">Downloading · 18 of 64 files · 42%</p>
+                <div class="progress" aria-hidden="true"><span style="width: 42%"></span></div>
+                <p class="menu-item menu-muted">IMG_0042.CR3</p>
+                <p class="menu-item menu-indent">Pause</p>
+                <p class="menu-item menu-indent">Sync Now</p>
+                <p class="menu-item menu-indent">Open Destination</p>
+                <div class="menu-separator" role="presentation"></div>
+                <p class="menu-item">Open Dashboard…</p>
+                <p class="menu-item">Open Daemon Log</p>
+                <p class="menu-item">Refresh Status</p>
+                <p class="menu-item">Notifications</p>
+                <p class="menu-item">Quit</p>
+              </div>
+            </div>
+            <figcaption>
+              <h3>Linux tray</h3>
+              <p><code>sftpsynctray</code> is the Linux desktop tray companion, sharing the same status, job controls, notifications, and dashboard launcher as the macOS app.</p>
+              <span class="preview-tag">Product preview</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">FAQ</p>
+          <h2 id="faq-title">Questions, answered plainly.</h2>
+        </div>
+
+        <div class="faq-list">
+          <details>
+            <summary>Is my data sent to the cloud?</summary>
+            <p>No. The only outbound connection is to the SFTP server you configure. The daemon listens on a <code>0600</code> Unix socket, and the local Web UI listens on <code>127.0.0.1</code> only. There is no account and no telemetry.</p>
+          </details>
+          <details>
+            <summary>Does sftpsync delete files on the remote server?</summary>
+            <p>No. sftpsync downloads; remote files are untouched. Your configured local destination is the only place it writes downloaded files.</p>
+          </details>
+          <details>
+            <summary>What happens if a download is interrupted?</summary>
+            <p>Partial temporary files are never committed into your library. Failed transfers retry with backoff, and a completed file is written to a temporary name and renamed into place atomically.</p>
+          </details>
+          <details>
+            <summary>Where do my photos end up?</summary>
+            <p>In the <code>local_path</code> you choose, optionally organised into year, year-month, or year-month-day folders using EXIF capture date. Files without a capture date fall back to the remote folder layout.</p>
+          </details>
+          <details>
+            <summary>Can I sync from more than one camera or server?</summary>
+            <p>Yes. Add one job per source. Each job has its own config, interval, filters, bandwidth cap, quiet hours, and persisted paused state, and jobs run and pause independently.</p>
+          </details>
+          <details>
+            <summary>Which platforms are supported?</summary>
+            <p>macOS and Linux. macOS has the <code>sftpsyncbar</code> menu-bar app; Linux has the <code>sftpsynctray</code> desktop tray companion. The daemon, CLI, and local Web UI run on both. Windows is not supported for now.</p>
+          </details>
+          <details>
+            <summary>Can I keep RAW and JPEG together?</summary>
+            <p>Yes. Sidecar grouping keeps same-stem files from a folder in the same dated folder, so <code>IMG_1234.CR3</code> and <code>IMG_1234.JPG</code> land together. Live Photo pairs such as HEIC and MOV are grouped the same way.</p>
+          </details>
+          <details>
+            <summary>Does it need a special server setup?</summary>
+            <p>No. Any SSH/SFTP server works. There is no push agent or extra service to install on the remote side; sftpsync polls on the interval you set.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo-mark.svg" alt="" width="32" height="32">
+        <div>
+          <p class="footer-name">sftpsync</p>
+          <p class="footer-tagline">The local-first SFTP photo sync daemon.</p>
+        </div>
+      </div>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="https://github.com/r1chjames/sftp-sync" rel="noopener">GitHub repository</a>
+        <a href="https://github.com/r1chjames/sftp-sync/releases" rel="noopener">Releases</a>
+        <a href="https://github.com/r1chjames/sftp-sync/blob/main/README.md" rel="noopener">Docs</a>
+        <a href="https://github.com/r1chjames/sftp-sync/blob/main/LICENSE" rel="noopener">License</a>
+      </nav>
+      <p class="footer-note">No analytics, cookies, external fonts, or third-party assets on this page.</p>
+    </div>
+  </footer>
+
+  <p id="copy-status" class="sr-only" role="status" aria-live="polite"></p>
+</body>
+</html>
