@@ -60,10 +60,19 @@ type SyncStatus struct {
 	LastError                 error
 }
 
+type sftpClient interface {
+	EnsureConnected() error
+	Walk(ctx context.Context, remotePath string) (sftpclient.WalkResult, error)
+	DownloadTempProgress(remotePath, stagingDir string, progress func(copied int64) error) (string, error)
+	HashRemote(ctx context.Context, remotePath string) (string, error)
+	MarkStale()
+	Close()
+}
+
 // Syncer polls an SFTP server and downloads new or changed files.
 type Syncer struct {
 	cfg      *config.Config
-	client   *sftpclient.Client
+	client   sftpClient
 	manifest *state.Manifest
 
 	mu     sync.RWMutex
@@ -327,6 +336,22 @@ func (s *Syncer) recordBytes(path string, delta, fileCopied, fileTotal int64) {
 	s.status.CurrentFile = path
 	s.status.CurrentFileBytesCompleted = fileCopied
 	s.status.CurrentFileBytesTotal = fileTotal
+}
+
+// discardStaged rolls back byte progress for a staged file dropped on pause or
+// cancel, so it stays pending without counting as failed.
+func (s *Syncer) discardStaged(path string, copied int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status.BytesCompleted -= copied
+	if s.status.BytesCompleted < 0 {
+		s.status.BytesCompleted = 0
+	}
+	if s.status.CurrentFile == path {
+		s.status.CurrentFile = ""
+		s.status.CurrentFileBytesTotal = 0
+		s.status.CurrentFileBytesCompleted = 0
+	}
 }
 
 func (s *Syncer) setCurrentFile(path string) {
@@ -610,120 +635,34 @@ func (s *Syncer) downloadAll(ctx context.Context, files []sftpclient.RemoteFile)
 	// One destination table per batch, so workers cannot choose the same path.
 	destinations := newBatchDestinations(s.manifest.Entries)
 
-	attempted := 0
-	for _, f := range files {
+	// Files sharing a remote dir and case-insensitive stem (RAW+JPEG, HEIC+MOV,
+	// XMP/AAE sidecars) are processed by one worker so they land in the same
+	// date folder. The set comes from sync.group_sidecars; recorded manifest
+	// destinations still win per file, so pairs split by an earlier sync are not
+	// moved.
+	var groups [][]sftpclient.RemoteFile
+	if s.cfg.Sync.ShouldGroupSidecars() {
+		groups = groupFiles(files)
+	} else {
+		groups = make([][]sftpclient.RemoteFile, len(files))
+		for i, f := range files {
+			groups[i] = []sftpclient.RemoteFile{f}
+		}
+	}
+
+	for _, group := range groups {
 		if s.shouldStopSubmitting(ctx) {
 			break
 		}
 
-		attempted++
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(f sftpclient.RemoteFile) {
+		go func(group []sftpclient.RemoteFile) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			s.setCurrentFile(f.Path)
-
-			// With no EXIF folder structure the destination does not depend on
-			// the file's contents, so a collision is settled before the transfer.
-			// That matters most for skipped files: without it, every poll would
-			// download a file only to discard it again.
-			if s.cfg.Sync.FolderStructure == "none" {
-				destination, skipped, err := destinations.resolve(
-					s.cfg.Sync.CollisionPolicy, f.Path, s.localPath(f.Path))
-				if skipped || err != nil {
-					s.recordSkipOrFailure(f.Path, err)
-					results <- downloadOutcome{file: f, skipped: skipped, err: err}
-					return
-				}
-				_ = destination // re-resolved below, which is idempotent
-			}
-
-			fp := &fileProgress{
-				total:    f.Size,
-				interval: byteProgressInterval,
-				now:      time.Now,
-				record:   func(delta, copied, total int64) { s.recordBytes(f.Path, delta, copied, total) },
-			}
-
-			// Stage the download to a temp file so we can inspect it. Transient
-			// failures are retried with backoff; each attempt restarts the file
-			// from the beginning, so a partial attempt is not progress.
-			var digest string
-			tmpPath, err := s.downloadWithRetries(ctx, f.Path, fp, func() (string, error) {
-				tmp, err := s.client.DownloadTempProgress(f.Path, s.cfg.LocalPath, fp.update)
-				if err != nil {
-					return "", err
-				}
-				if s.cfg.Sync.Verify != config.VerifySHA256 {
-					return tmp, nil
-				}
-
-				// Verify while the bytes are still in the staging file, so a
-				// corrupted transfer never reaches the destination and the retry
-				// has nothing to clean up there.
-				verified, err := s.verifyDownload(ctx, f.Path, tmp)
-				if err != nil {
-					os.Remove(tmp)
-					return "", err
-				}
-				digest = verified
-				return tmp, nil
-			})
-			if err != nil {
-				s.recordFileResult(f.Path, err, fp.copied)
-				results <- downloadOutcome{file: f, err: err}
-				return
-			}
-
-			// Try to extract the capture date from EXIF metadata.
-			captureDate, exifErr := exif.Date(tmpPath)
-			desired := s.localPath(f.Path)
-			if exifErr == nil {
-				desired = s.datePath(f.Path, captureDate)
-			}
-
-			// Settle the destination before the final rename. Resolution is
-			// idempotent for a file that already holds a claim.
-			finalPath, skipped, err := destinations.resolve(
-				s.cfg.Sync.CollisionPolicy, f.Path, desired)
-			if skipped || err != nil {
-				os.Remove(tmpPath)
-				s.recordSkipOrFailure(f.Path, err)
-				results <- downloadOutcome{file: f, skipped: skipped, err: err}
-				return
-			}
-
-			// Ensure destination directory exists, then place the file.
-			if err := os.MkdirAll(filepath.Dir(finalPath), 0755); err != nil {
-				os.Remove(tmpPath)
-				err = fmt.Errorf("mkdir: %w", err)
-				s.recordFileResult(f.Path, err, fp.copied)
-				results <- downloadOutcome{file: f, err: err}
-				return
-			}
-
-			if err := os.Rename(tmpPath, finalPath); err != nil {
-				os.Remove(tmpPath)
-				err = fmt.Errorf("rename: %w", err)
-				s.recordFileResult(f.Path, err, fp.copied)
-				results <- downloadOutcome{file: f, err: err}
-				return
-			}
-
-			// Set the file modification time to the capture date when available.
-			mtime := f.MTime
-			if exifErr == nil {
-				mtime = captureDate
-			}
-			if err := os.Chtimes(finalPath, mtime, mtime); err != nil {
-				log.Printf("warning: could not set file times for %s: %v", finalPath, err)
-			}
-
-			s.recordFileResult(f.Path, nil, fp.copied)
-			results <- downloadOutcome{file: f, localPath: finalPath, digest: digest}
-		}(f)
+			s.processGroup(ctx, group, destinations, results)
+		}(group)
 	}
 
 	wg.Wait()
@@ -734,7 +673,7 @@ func (s *Syncer) downloadAll(ctx context.Context, files []sftpclient.RemoteFile)
 		collected = append(collected, r)
 	}
 
-	result := s.applyDownloadOutcomes(collected, attempted, len(files))
+	result := s.applyDownloadOutcomes(collected, len(collected), len(files))
 
 	if err := s.manifest.Save(); err != nil {
 		log.Printf("warning: could not save manifest: %v", err)
@@ -743,7 +682,184 @@ func (s *Syncer) downloadAll(ctx context.Context, files []sftpclient.RemoteFile)
 	if err := result.failureError(); err != nil {
 		return result, err
 	}
-	return result, incompleteBatchError(attempted, len(files), ctx.Err())
+	return result, incompleteBatchError(len(collected), len(files), ctx.Err())
+}
+
+// stagedFile is one group member downloaded to a temp path, awaiting placement.
+type stagedFile struct {
+	file sftpclient.RemoteFile
+	tmp  string
+	// digest is the verified content hash, empty unless sha256 mode ran.
+	digest string
+	// date is the EXIF capture date when readable, zero otherwise.
+	date time.Time
+	// copied counts the bytes staged for this file.
+	copied int64
+}
+
+// processGroup downloads every member of a dir+stem group, then places them in
+// one shared date folder so pairs are never split across folders. Members that
+// are settled or placed report one outcome; members dropped on interruption
+// stay pending and report none.
+func (s *Syncer) processGroup(ctx context.Context, group []sftpclient.RemoteFile, destinations *batchDestinations, results chan<- downloadOutcome) {
+	staged, groupDate, interrupted := s.stageGroup(ctx, group, destinations, results)
+	if interrupted {
+		// A pause or cancel mid-group must not leave staged temp files behind.
+		// Discarded members stay pending (not failed/recorded) and are retried
+		// after resume, with no manifest entry and no destination claim.
+		for _, st := range staged {
+			os.Remove(st.tmp)
+			s.discardStaged(st.file.Path, st.copied)
+		}
+		return
+	}
+	if len(staged) == 0 {
+		return
+	}
+	if placed := s.placeStaged(staged, groupDate, destinations, results); placed > 0 && len(group) > 1 {
+		log.Printf("synced group %s (%d file(s))", groupStem(group[0].Path), placed)
+	}
+}
+
+// stageGroup settles folder_structure "none" collisions up front, then downloads
+// each member to a temp file. Files settled before staging report their outcome
+// directly; staged files are returned for placement. Members never started
+// report nothing and stay pending for the next cycle.
+func (s *Syncer) stageGroup(ctx context.Context, group []sftpclient.RemoteFile, destinations *batchDestinations, results chan<- downloadOutcome) ([]stagedFile, time.Time, bool) {
+	var staged []stagedFile
+	var groupDate time.Time
+	for _, f := range group {
+		if s.shouldStopSubmitting(ctx) {
+			return staged, groupDate, true
+		}
+		s.setCurrentFile(f.Path)
+
+		// With no EXIF folder structure the destination does not depend on
+		// the file's contents, so a collision is settled before the transfer.
+		// That matters most for skipped files: without it, every poll would
+		// download a file only to discard it again.
+		if s.cfg.Sync.FolderStructure == "none" {
+			destination, skipped, err := destinations.resolve(
+				s.cfg.Sync.CollisionPolicy, f.Path, s.localPath(f.Path))
+			if skipped || err != nil {
+				s.recordSkipOrFailure(f.Path, err)
+				results <- downloadOutcome{file: f, skipped: skipped, err: err}
+				continue
+			}
+			_ = destination // re-resolved at placement, which is idempotent
+		}
+
+		fp := &fileProgress{
+			total:    f.Size,
+			interval: byteProgressInterval,
+			now:      time.Now,
+			record:   func(delta, copied, total int64) { s.recordBytes(f.Path, delta, copied, total) },
+		}
+
+		// Stage the download to a temp file so we can inspect it. Transient
+		// failures are retried with backoff; each attempt restarts the file
+		// from the beginning, so a partial attempt is not progress.
+		var digest string
+		tmpPath, err := s.downloadWithRetries(ctx, f.Path, fp, func() (string, error) {
+			tmp, err := s.client.DownloadTempProgress(f.Path, s.cfg.LocalPath, fp.update)
+			if err != nil {
+				return "", err
+			}
+			if s.cfg.Sync.Verify != config.VerifySHA256 {
+				return tmp, nil
+			}
+
+			// Verify while the bytes are still in the staging file, so a
+			// corrupted transfer never reaches the destination and the retry
+			// has nothing to clean up there.
+			verified, err := s.verifyDownload(ctx, f.Path, tmp)
+			if err != nil {
+				os.Remove(tmp)
+				return "", err
+			}
+			digest = verified
+			return tmp, nil
+		})
+		if err != nil {
+			s.recordFileResult(f.Path, err, fp.copied)
+			results <- downloadOutcome{file: f, err: err}
+			continue
+		}
+
+		// The first readable capture date in the group wins the shared folder,
+		// so a sidecar without EXIF data still follows the photo's folder.
+		var date time.Time
+		if captureDate, exifErr := exif.Date(tmpPath); exifErr == nil {
+			date = captureDate
+			if groupDate.IsZero() {
+				groupDate = captureDate
+			}
+		}
+		staged = append(staged, stagedFile{file: f, tmp: tmpPath, digest: digest, date: date, copied: fp.copied})
+	}
+	return staged, groupDate, false
+}
+
+// placeStaged moves staged members into their final destinations. Members whose
+// destination was recorded by an earlier sync keep it, so pairs split by an
+// earlier sync are updated in place rather than moved together.
+func (s *Syncer) placeStaged(staged []stagedFile, groupDate time.Time, destinations *batchDestinations, results chan<- downloadOutcome) int {
+	var groupDir string
+	if !groupDate.IsZero() && s.cfg.Sync.FolderStructure != "none" {
+		groupDir = filepath.Dir(s.datePath(staged[0].file.Path, groupDate))
+	}
+	placed := 0
+	for _, st := range staged {
+		desired := s.localPath(st.file.Path)
+		switch {
+		case groupDir != "":
+			desired = filepath.Join(groupDir, filepath.Base(st.file.Path))
+		case !st.date.IsZero():
+			desired = s.datePath(st.file.Path, st.date)
+		}
+
+		// Settle the destination before the final rename. Resolution is
+		// idempotent for a file that already holds a claim.
+		finalPath, skipped, err := destinations.resolve(
+			s.cfg.Sync.CollisionPolicy, st.file.Path, desired)
+		if skipped || err != nil {
+			os.Remove(st.tmp)
+			s.recordSkipOrFailure(st.file.Path, err)
+			results <- downloadOutcome{file: st.file, skipped: skipped, err: err}
+			continue
+		}
+
+		// Ensure destination directory exists, then place the file.
+		if err := os.MkdirAll(filepath.Dir(finalPath), 0755); err != nil {
+			os.Remove(st.tmp)
+			err = fmt.Errorf("mkdir: %w", err)
+			s.recordFileResult(st.file.Path, err, st.copied)
+			results <- downloadOutcome{file: st.file, err: err}
+			continue
+		}
+
+		if err := os.Rename(st.tmp, finalPath); err != nil {
+			os.Remove(st.tmp)
+			err = fmt.Errorf("rename: %w", err)
+			s.recordFileResult(st.file.Path, err, st.copied)
+			results <- downloadOutcome{file: st.file, err: err}
+			continue
+		}
+
+		// Set the file modification time to the capture date when available.
+		mtime := st.file.MTime
+		if !st.date.IsZero() {
+			mtime = st.date
+		}
+		if err := os.Chtimes(finalPath, mtime, mtime); err != nil {
+			log.Printf("warning: could not set file times for %s: %v", finalPath, err)
+		}
+
+		s.recordFileResult(st.file.Path, nil, st.copied)
+		results <- downloadOutcome{file: st.file, localPath: finalPath, digest: st.digest}
+		placed++
+	}
+	return placed
 }
 
 // applyDownloadOutcomes records each worker's outcome and updates the manifest.

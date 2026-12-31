@@ -48,6 +48,11 @@ type SyncConfig struct {
 	CollisionPolicy string        `yaml:"collision_policy"` // "error", "skip", or "rename"
 	MaxAttempts     int           `yaml:"max_attempts"`     // per-file transfer attempts, including the first
 	Verify          string        `yaml:"verify"`           // "size" or "sha256"
+	GroupSidecars   *bool         `yaml:"group_sidecars"`   // nil defaults to true
+}
+
+func (c SyncConfig) ShouldGroupSidecars() bool {
+	return c.GroupSidecars == nil || *c.GroupSidecars
 }
 
 type Config struct {
@@ -146,6 +151,10 @@ func (c *Config) validate() error {
 	case VerifySize, VerifySHA256:
 	default:
 		return fmt.Errorf("sync.verify must be one of: %s, %s", VerifySize, VerifySHA256)
+	}
+	if c.Sync.GroupSidecars == nil {
+		defaultGroupSidecars := true
+		c.Sync.GroupSidecars = &defaultGroupSidecars
 	}
 	return nil
 }

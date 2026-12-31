@@ -154,6 +154,8 @@ sync:
 
   # size (default) or sha256 verification.
   verify: size
+  # Keep RAW+JPEG, Live Photo and sidecar files sharing a stem together.
+  group_sidecars: true
 ```
 
 You can have as many config files as you like — one per SFTP source — and submit them all to the same running daemon.
@@ -233,6 +235,15 @@ error: 3 of 120 file(s) failed (2 more in the daemon log); first /photos/IMG_004
 The summary names the first failure and counts the rest; the full error for every
 file is in the daemon log. Each error in the summary is truncated to 200 bytes, so
 a large failed batch cannot produce an unbounded status response.
+
+### Sidecar grouping
+
+By default, files in the same remote directory that share a filename stem are
+downloaded together and placed in one folder using the first readable EXIF capture
+date. A sidecar without EXIF therefore follows its photo. A file's previously
+recorded manifest destination still wins, so already-split pairs are updated in
+place rather than moved. Set `sync.group_sidecars: false` to place every file
+independently (default is `true`).
 
 ### Filename collisions
 
