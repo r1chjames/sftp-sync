@@ -80,6 +80,8 @@ commands:
                       remove sftpsync and its service (--purge deletes data)
   logs [<id>] [-f] [--lines N]
                       show daemon log entries, optionally for one job
+  ui [--port <p>] [--no-open]
+                      serve the local Web UI on 127.0.0.1
   history [<id>] [--outcome <o>] [--limit N] [--json]
                       show recent transfer outcomes (all jobs if no id given)
   version [--json]    print the client version
@@ -143,6 +145,9 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 
 	case "logs":
 		return runLogs(args[1:], stdout, stderr)
+
+	case "ui":
+		return runUI(args[1:], stdout, stderr)
 
 	case "history":
 		return runHistory(c, args[1:], stdout, stderr)
