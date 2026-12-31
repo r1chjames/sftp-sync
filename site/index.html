@@ -38,6 +38,7 @@
       </a>
       <nav class="site-nav" aria-label="Primary">
         <a href="#how-it-works">How it works</a>
+        <a href="#architecture">Architecture</a>
         <a href="#install">Install</a>
         <a href="#features">Features</a>
         <a href="#previews">Previews</a>
@@ -68,60 +69,9 @@
           <p class="hero-note">macOS and Linux · No cloud account · No open ports</p>
         </div>
 
-        <!-- Product preview: #63 will replace this mockup inside [data-slot="screenshot-hero"]. -->
         <figure class="product-preview hero-preview" data-slot="screenshot-hero">
-          <div class="window" role="img" aria-label="Product preview of the sftpsync local Web UI dashboard: a sidebar with Dashboard, Add Job, Activity, Logs, and Diagnostics; two jobs, one downloading at 42 percent with 18 of 64 files and current file IMG_0042.CR3, and one paused job.">
-            <div class="window-bar">
-              <span class="window-dots" aria-hidden="true"><span></span><span></span><span></span></span>
-              <span class="window-title">sftpsync — local Web UI</span>
-              <span class="badge badge-local">127.0.0.1</span>
-            </div>
-            <div class="mock-dashboard">
-              <aside class="mock-sidebar" aria-hidden="true">
-                <div class="mock-brand">
-                  <img src="assets/logo-mark.svg" alt="" width="24" height="24">
-                  <span>sftpsync</span>
-                </div>
-                <ul class="mock-nav">
-                  <li class="is-active">Dashboard</li>
-                  <li>Add Job</li>
-                  <li>Activity</li>
-                  <li>Logs</li>
-                  <li>Diagnostics</li>
-                </ul>
-                <span class="mock-status"><span class="dot dot-ok"></span>Daemon connected</span>
-              </aside>
-              <div class="mock-main" aria-hidden="true">
-                <div class="mock-heading">
-                  <h2>Dashboard</h2>
-                  <span class="badge badge-live">Live</span>
-                </div>
-                <div class="mock-job">
-                  <div class="mock-job-head">
-                    <div>
-                      <p class="mock-job-name">Field SSD</p>
-                      <p class="mock-job-path">/Volumes/Photos/2024</p>
-                    </div>
-                    <span class="badge badge-active">Downloading</span>
-                  </div>
-                  <div class="progress" aria-hidden="true"><span style="width: 42%"></span></div>
-                  <p class="mock-job-meta"><strong>42%</strong> · 18 of 64 files · 1.4 MB of 5.0 MB</p>
-                  <p class="mock-job-file">Current file: <code>IMG_0042.CR3</code></p>
-                </div>
-                <div class="mock-job">
-                  <div class="mock-job-head">
-                    <div>
-                      <p class="mock-job-name">iPhone backup</p>
-                      <p class="mock-job-path">~/Pictures/iPhone</p>
-                    </div>
-                    <span class="badge badge-paused">Paused</span>
-                  </div>
-                  <p class="mock-job-meta">Last sync: today at 09:40 · 64 files up to date</p>
-                </div>
-              </div>
-            </div>
-          </div>
-          <figcaption class="preview-caption"><span class="preview-tag">Product preview</span> Local Web UI dashboard — runs on <code>127.0.0.1</code> only.</figcaption>
+          <div class="screenshot-shot"><picture><source srcset="assets/webui-dashboard-dark.png" media="(prefers-color-scheme: dark)"><img src="assets/webui-dashboard.png" alt="sftpsync local Web UI dashboard showing two sync jobs: Field SSD downloading with 18 of 64 files complete and current file IMG_0042.CR3; and iPhone backup idle and paused with 64 files discovered." width="1440" height="1000"></picture></div>
+          <figcaption class="preview-caption"><span class="preview-tag">Screenshot</span> Local Web UI dashboard on <code>127.0.0.1</code> only — real interface capture with sample job data.</figcaption>
         </figure>
       </div>
     </section>
@@ -150,6 +100,20 @@
             <p>Originals land sorted by EXIF capture date, with RAW, JPEG, Live Photos, and sidecars kept together.</p>
           </li>
         </ol>
+      </div>
+    </section>
+
+    <section class="section" id="architecture" aria-labelledby="architecture-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Architecture</p>
+          <h2 id="architecture-title">One local daemon between your sources and your library.</h2>
+          <p>Every client talks to <code>sftpsyncd</code> over a <code>0600</code> Unix socket. Photos are verified and committed atomically to your own disk.</p>
+        </div>
+        <figure class="architecture-figure">
+          <img src="assets/architecture.svg" alt="Architecture diagram: remote SFTP sources (camera, phone, NAS) feed the sftpsyncd daemon, which runs a poll loop, bounded download workers, atomic temp-file writes, EXIF and sidecar grouping, and size or SHA-256 verification before committing to local_path; manifests, JSONL history, registry, and rotating log live under ~/.local/share/sftpsync. The sftpsync CLI, local Web UI on 127.0.0.1, sftpsyncbar macOS app, and sftpsynctray Linux tray share a 0600 Unix domain socket at ~/.local/share/sftpsync/daemon.sock." width="1200" height="820" loading="lazy">
+          <figcaption class="preview-caption">Diagram: remote SFTP sources, the <code>sftpsyncd</code> pipeline, local storage, and the four clients sharing the <code>0600</code> Unix socket.</figcaption>
+        </figure>
       </div>
     </section>
 
@@ -295,68 +259,27 @@ CGO_ENABLED=1 go build -o sftpsyncbar ./cmd/sftpsyncbar</code></pre>
         </div>
 
         <div class="preview-grid">
-          <!-- #63: replace the mockup inside [data-slot="screenshot-cli"] with a real CLI screenshot or demo still. -->
           <figure class="preview-card" data-slot="screenshot-cli">
-            <div class="preview-surface">
-              <div class="terminal" role="img" aria-label="Terminal preview of sftpsync status showing a downloading job at 18 of 64 files and current file IMG_0042.CR3.">
-                <p class="terminal-line"><span class="terminal-prompt">$</span> sftpsync status abc12345</p>
-                <p class="terminal-line">id:           abc12345</p>
-                <p class="terminal-line">phase:        downloading</p>
-                <p class="terminal-line">paused:       no</p>
-                <p class="terminal-line">batch:        18/64 complete, 0 failed, 46 remaining</p>
-                <p class="terminal-line">bytes:        1.4 MB of 5.0 MB (28%)</p>
-                <p class="terminal-line">current file: <span class="terminal-accent">IMG_0042.CR3</span></p>
-                <p class="terminal-line terminal-muted">last success: 2024-06-15 11:00:05</p>
-              </div>
-            </div>
+            <div class="preview-surface preview-surface-media"><img class="preview-media" src="assets/cli-demo.svg" alt="Animated terminal transcript of sftpsync status showing Field SSD downloading at 18 of 64 files and 2.6 MB of 5.0 MB (51%), sftpsync test reporting config valid, connected yes, 96 remote files (64 eligible, 3.9 GB), and sftpsync doctor reporting 9 checks: 8 ok, 1 warnings, 0 failures." width="760" height="480" loading="lazy"></div>
             <figcaption>
               <h3>CLI</h3>
-              <p><code>sftpsync status</code>, <code>sync</code>, <code>pause</code>, and <code>resume</code> script cleanly against the daemon. Run <code>sftpsync ui</code> to open the local Web UI.</p>
-              <span class="preview-tag">Product preview</span>
+              <p><code>sftpsync status</code>, <code>test</code>, and <code>doctor</code> in a terminal demo; <code>sync</code>, <code>pause</code>, and <code>resume</code> script cleanly too.</p>
+              <span class="preview-tag">Animated demo</span>
             </figcaption>
           </figure>
 
-          <!-- #63: replace the mockup inside [data-slot="screenshot-webui"] with a real Web UI dashboard screenshot. -->
           <figure class="preview-card" data-slot="screenshot-webui">
-            <div class="preview-surface">
-              <div class="mini-window" role="img" aria-label="Product preview of the local Web UI showing a job card with a 42 percent progress bar and a second paused job.">
-                <div class="mini-window-bar">
-                  <span class="mock-brand"><img src="assets/logo-mark.svg" alt="" width="18" height="18"><span>sftpsync</span></span>
-                  <span class="badge badge-local">127.0.0.1</span>
-                </div>
-                <div class="mini-window-body">
-                  <div class="mini-tabs" aria-hidden="true"><span class="is-active">Dashboard</span><span>Activity</span><span>Logs</span><span>Diagnostics</span></div>
-                  <div class="mini-job">
-                    <div class="mock-job-head">
-                      <div>
-                        <p class="mock-job-name">Field SSD</p>
-                        <p class="mock-job-path">/Volumes/Photos/2024</p>
-                      </div>
-                      <span class="badge badge-active">Downloading</span>
-                    </div>
-                    <div class="progress" aria-hidden="true"><span style="width: 42%"></span></div>
-                    <p class="mock-job-meta">42% · <code>IMG_0042.CR3</code></p>
-                  </div>
-                  <div class="mini-job">
-                    <div class="mock-job-head">
-                      <div>
-                        <p class="mock-job-name">iPhone backup</p>
-                        <p class="mock-job-path">~/Pictures/iPhone</p>
-                      </div>
-                      <span class="badge badge-paused">Paused</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <div class="screenshot-shot"><img src="assets/webui-wizard.png" alt="sftpsync local Web UI Add Job wizard, step 1 of 4 Connection and auth, with job name Sony A7IV, SFTP host photos.example.com, port 22, user alice, SSH agent authentication, remote path /photos, and local destination path ~/Pictures/sftp-sync." width="1440" height="800" loading="lazy"></div>
             <figcaption>
               <h3>Local Web UI</h3>
-              <p>Start it with <code>sftpsync ui</code>. It opens on loopback with a per-session token and shows live job progress, controls, and logs on macOS and Linux.</p>
-              <span class="preview-tag">Product preview</span>
+              <p>Start it with <code>sftpsync ui</code>. It opens on loopback with a single-use token and CSRF protection, and includes the Add Job wizard, live progress, activity history, logs, and diagnostics.</p>
+              <span class="preview-tag">Screenshot</span>
             </figcaption>
           </figure>
 
-          <!-- #63: replace the mockup inside [data-slot="screenshot-macos"] with a real sftpsyncbar menu screenshot. -->
+          <figure class="preview-card preview-card-wide" data-slot="screenshot-diagnostics"><div class="preview-surface preview-surface-centered"><div class="screenshot-shot"><img src="assets/webui-diagnostics.png" alt="sftpsync local Web UI Diagnostics view: 9 checks, 8 ok and 1 warning for ssh_agent with a suggested fix, matching sftpsync doctor." width="1440" height="1120" loading="lazy"></div></div><figcaption><h3>Diagnostics</h3><p>The same read-only health checks as <code>sftpsync doctor</code> — daemon, socket, registry, configs, ssh-agent, known_hosts, log file, and disk space — with copyable fixes.</p><span class="preview-tag">Screenshot</span></figcaption></figure>
+
+          <!-- Desktop capture follow-up: replace this illustrative preview with a native sftpsyncbar menu screenshot when captured on macOS. -->
           <figure class="preview-card" data-slot="screenshot-macos">
             <div class="preview-surface preview-surface-centered">
               <div class="menu-mock" role="img" aria-label="Product preview of the sftpsyncbar macOS menu-bar menu with a job row, progress bar, and Pause, Sync Now, Reveal Destination in Finder, and Open Dashboard actions.">
@@ -387,7 +310,7 @@ CGO_ENABLED=1 go build -o sftpsyncbar ./cmd/sftpsyncbar</code></pre>
             </figcaption>
           </figure>
 
-          <!-- #63: replace the mockup inside [data-slot="screenshot-linux"] with a real sftpsynctray tray menu screenshot. -->
+          <!-- Desktop capture follow-up: replace this illustrative preview with a native sftpsynctray tray screenshot when captured on Linux. -->
           <figure class="preview-card" data-slot="screenshot-linux">
             <div class="preview-surface preview-surface-centered">
               <div class="menu-mock" role="img" aria-label="Product preview of the sftpsynctray Linux tray menu with a job row, Open Destination, Open Dashboard, and Refresh Status actions.">
