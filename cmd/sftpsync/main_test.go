@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -685,6 +686,151 @@ func TestRunUninstallPurgeConfirmation(t *testing.T) {
 				if dataErr != nil || configErr != nil {
 					t.Fatalf("data/config removed on cancelled purge (dataErr=%v configErr=%v)", dataErr, configErr)
 				}
+			}
+		})
+	}
+}
+
+// withLogPath points the logs command at path and restores the default on
+// return.
+func withLogPath(t *testing.T, path string) {
+	t.Helper()
+	old := logPathForCLI
+	logPathForCLI = func() string { return path }
+	t.Cleanup(func() { logPathForCLI = old })
+}
+
+func writeLogLines(t *testing.T, n int) string {
+	t.Helper()
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	path := filepath.Join(t.TempDir(), "sftpsyncd.log")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunLogsDefaultsToLast100Lines(t *testing.T) {
+	withLogPath(t, writeLogLines(t, 150))
+
+	code, stdout, stderr := runCLI(t, &fakeClient{}, "logs")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	got := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if len(got) != 100 {
+		t.Fatalf("stdout has %d lines, want 100", len(got))
+	}
+	if got[0] != "line 51" || got[len(got)-1] != "line 150" {
+		t.Fatalf("stdout = %q ... %q, want line 51 ... line 150", got[0], got[len(got)-1])
+	}
+}
+
+func TestRunLogsLinesFlag(t *testing.T) {
+	withLogPath(t, writeLogLines(t, 10))
+
+	for _, args := range [][]string{{"logs", "--lines", "3"}, {"logs", "--lines=3"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, &fakeClient{}, args...)
+			if code != exitOK {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+			}
+			if stdout != "line 8\nline 9\nline 10\n" {
+				t.Fatalf("stdout = %q", stdout)
+			}
+		})
+	}
+}
+
+func TestRunLogsLinesFlagAfterJobID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sftpsyncd.log")
+	content := `{"job_id":"abc12345"}
+job_id=abc12345 started
+job abc12345 finished
+{"job_id":"other"}
+job_id=other started
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withLogPath(t, path)
+
+	code, stdout, stderr := runCLI(t, &fakeClient{}, "logs", "other", "--lines", "1")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	if stdout != "job_id=other started\n" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+func TestRunLogsFiltersByJobID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sftpsyncd.log")
+	content := `{"job_id":"abc"}
+job_id=abc started
+job abc finished
+{"job_id":"other"}
+job_id=abc123 started
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withLogPath(t, path)
+
+	code, stdout, stderr := runCLI(t, &fakeClient{}, "logs", "abc")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+	}
+	want := "{\"job_id\":\"abc\"}\njob_id=abc started\njob abc finished\n"
+	if stdout != want {
+		t.Fatalf("stdout = %q, want %q", stdout, want)
+	}
+}
+
+func TestRunLogsMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.log")
+	withLogPath(t, path)
+
+	code, stdout, stderr := runCLI(t, &fakeClient{}, "logs")
+	if code != exitFailure {
+		t.Fatalf("exit code = %d, want %d", code, exitFailure)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want no output", stdout)
+	}
+	if !strings.Contains(stderr, "log file not found") || !strings.Contains(stderr, path) {
+		t.Fatalf("stderr = %q, want the missing path", stderr)
+	}
+}
+
+func TestRunLogsRejectsInvalidArguments(t *testing.T) {
+	withLogPath(t, writeLogLines(t, 3))
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "zero lines", args: []string{"logs", "--lines", "0"}, want: "--lines must be >= 1"},
+		{name: "negative lines", args: []string{"logs", "--lines=-2"}, want: "--lines must be >= 1"},
+		{name: "unknown flag", args: []string{"logs", "--bogus"}, want: "usage: sftpsync logs"},
+		{name: "unknown flag after id", args: []string{"logs", "abc12345", "--bogus"}, want: "usage: sftpsync logs"},
+		{name: "extra positional", args: []string{"logs", "abc12345", "extra"}, want: "unexpected argument: extra"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, &fakeClient{}, tt.args...)
+			if code != exitUsage {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitUsage, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q, want no output", stdout)
+			}
+			if !strings.Contains(stderr, tt.want) {
+				t.Fatalf("stderr = %q, want %q", stderr, tt.want)
 			}
 		})
 	}

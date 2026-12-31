@@ -1,18 +1,22 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/r1chjames/sftp-sync/internal/apiclient"
 	"github.com/r1chjames/sftp-sync/internal/daemon"
 	"github.com/r1chjames/sftp-sync/internal/humanize"
+	"github.com/r1chjames/sftp-sync/internal/logfile"
 	"github.com/r1chjames/sftp-sync/internal/selfmanage"
 )
 
@@ -43,6 +47,9 @@ var version = "dev"
 // the real machine.
 var selfmanageEnvForCLI = selfmanage.DefaultEnv
 
+// logPathForCLI is replaced in tests so the logs command reads a temp file.
+var logPathForCLI = logfile.DefaultPath
+
 const usageText = `usage: sftpsync <command> [args]
 
 commands:
@@ -58,6 +65,8 @@ commands:
                       upgrade sftpsync and sftpsyncd from GitHub releases
   uninstall [--purge] [--yes]
                       remove sftpsync and its service (--purge deletes data)
+  logs [<id>] [-f] [--lines N]
+                      show daemon log entries, optionally for one job
   version             print the client version
 
 exit codes:
@@ -110,6 +119,9 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 
 	case "status":
 		return runStatus(c, args[1:], stdout, stderr)
+
+	case "logs":
+		return runLogs(args[1:], stdout, stderr)
 
 	case "sync", "pause", "resume":
 		if !hasArg {
@@ -219,6 +231,65 @@ func runUninstall(args []string, stdout, stderr io.Writer, c jobClient) int {
 			return failedf(stderr, "uninstall cancelled; nothing was removed (pass --yes to skip the prompt)")
 		}
 		return failedf(stderr, "%s", err)
+	}
+	return exitOK
+}
+
+func runLogs(args []string, stdout, stderr io.Writer) int {
+	const usage = "logs [<id>] [-f] [--lines N]"
+
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var follow bool
+	var lines int
+	fs.BoolVar(&follow, "f", false, "follow appended entries")
+	fs.IntVar(&lines, "lines", 100, "number of entries to show")
+
+	// The flag package stops at the first positional argument, so parse again
+	// on the remainder to allow flags before or after the optional job id.
+	var positional []string
+	rest := args
+	for len(rest) > 0 {
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprint(stderr, usageText)
+				return exitOK
+			}
+			fmt.Fprintf(stderr, "logs: %v\n", err)
+			return usageError(stderr, usage)
+		}
+		rest = fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		positional = append(positional, rest[0])
+		rest = rest[1:]
+	}
+
+	if len(positional) > 1 {
+		fmt.Fprintf(stderr, "logs: unexpected argument: %s\n", positional[1])
+		return usageError(stderr, usage)
+	}
+	if lines < 1 {
+		fmt.Fprintln(stderr, "logs: --lines must be >= 1")
+		return usageError(stderr, usage)
+	}
+
+	jobID := ""
+	if len(positional) == 1 {
+		jobID = positional[0]
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	path := logPathForCLI()
+	err := logfile.Run(ctx, logfile.Options{Path: path, JobID: jobID, Lines: lines, Follow: follow, Out: stdout})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return failedf(stderr, "log file not found: %s (start the daemon to create it)", path)
+		}
+		return failedf(stderr, "logs: %v", err)
 	}
 	return exitOK
 }

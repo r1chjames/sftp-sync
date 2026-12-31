@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -70,6 +70,7 @@ func (d *Daemon) Shutdown() {
 func (d *Daemon) AddJob(configPath string) (*Job, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
+		slog.Warn("job config load failed", "config_path", configPath, "error", err)
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 
@@ -79,6 +80,7 @@ func (d *Daemon) AddJob(configPath string) (*Job, error) {
 
 	s := syncer.New(cfg)
 	if err := s.Start(d.ctx); err != nil {
+		slog.Error("job syncer start failed", "job_id", id, "job_name", cfg.Name, "error", err)
 		return nil, fmt.Errorf("start syncer: %w", err)
 	}
 
@@ -95,7 +97,12 @@ func (d *Daemon) AddJob(configPath string) (*Job, error) {
 	d.jobs[id] = job
 	d.mu.Unlock()
 
-	return job, d.saveRegistry()
+	if err := d.saveRegistry(); err != nil {
+		slog.Error("job registry save failed", "job_id", id, "job_name", cfg.Name, "error", err)
+		return job, err
+	}
+	slog.Info("job added", "job_id", id, "job_name", cfg.Name, "config_path", configPath)
+	return job, nil
 }
 
 // RemoveJob stops and removes the job with the given ID.
@@ -110,7 +117,12 @@ func (d *Daemon) RemoveJob(id string) error {
 	d.mu.Unlock()
 
 	go job.syncer.Stop()
-	return d.saveRegistry()
+	slog.Info("job removed", "job_id", id, "job_name", job.Name)
+	if err := d.saveRegistry(); err != nil {
+		slog.Error("job registry save failed", "job_id", id, "job_name", job.Name, "error", err)
+		return err
+	}
+	return nil
 }
 
 // ListJobs returns all current jobs in a stable order.
@@ -205,7 +217,7 @@ func (d *Daemon) loadRegistry() error {
 	for _, entry := range reg.Jobs {
 		cfg, err := config.Load(entry.ConfigPath)
 		if err != nil {
-			log.Printf("skipping job %s (%s): %v", entry.ID, entry.ConfigPath, err)
+			slog.Warn("skipping job: config load failed", "job_id", entry.ID, "config_path", entry.ConfigPath, "error", err)
 			continue
 		}
 		cfg.StatePath = config.ExpandHome(dataDir + "/jobs/" + entry.ID + ".json")
@@ -218,7 +230,7 @@ func (d *Daemon) loadRegistry() error {
 			s.Pause()
 		}
 		if err := s.Start(d.ctx); err != nil {
-			log.Printf("skipping job %s: start: %v", entry.ID, err)
+			slog.Warn("skipping job: syncer start failed", "job_id", entry.ID, "error", err)
 			continue
 		}
 
@@ -234,7 +246,7 @@ func (d *Daemon) loadRegistry() error {
 			LocalPath:  cfg.LocalPath,
 			syncer:     s,
 		}
-		log.Printf("restored job %s (%s)", entry.ID, entry.ConfigPath)
+		slog.Info("restored job", "job_id", entry.ID, "job_name", name, "config_path", entry.ConfigPath)
 	}
 	return nil
 }
