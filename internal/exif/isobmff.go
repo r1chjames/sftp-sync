@@ -565,10 +565,10 @@ func (br bmffReader) mvhdCreationTime(b box) (time.Time, error) {
 	if ct <= quickTimeEpoch {
 		return time.Time{}, fmt.Errorf("creation_time %d is before 1970", ct)
 	}
-	secs := int64(ct) - quickTimeEpoch
-	if secs > maxPlausibleSec {
+	if ct-quickTimeEpoch > maxPlausibleSec {
 		return time.Time{}, fmt.Errorf("creation_time %d is implausibly far in the future", ct)
 	}
+	secs := int64(ct - quickTimeEpoch)
 	return time.Unix(secs, 0).UTC(), nil
 }
 

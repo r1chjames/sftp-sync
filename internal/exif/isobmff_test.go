@@ -292,6 +292,7 @@ func TestDate_MVHDRejectsUnsetAndPre1970(t *testing.T) {
 		{"pre-1970", mvhdBoxV0(uint32(quickTimeEpoch - 3600)), "before 1970"},
 		{"exact 1970", mvhdBoxV0(uint32(quickTimeEpoch)), "before 1970"},
 		{"1904 epoch", mvhdBoxV0(0), "unset"},
+		{"huge uint64 v1", mvhdBoxV1(1<<63 + 1), "implausibly far in the future"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
