@@ -54,6 +54,10 @@ const usageText = `usage: sftpsync <command> [args]
 
 commands:
   add <config-file>   submit a new sync job
+  validate [--json] <config-file>
+                      check a config file without contacting the daemon
+  test [--json] <config-file>
+                      validate config, connect and dry-run scan a remote
   list                list all jobs
   status [<id>]       show job status (all jobs if no id given)
   sync <id>           scan and download now
@@ -108,6 +112,12 @@ func run(args []string, stdout, stderr io.Writer, c jobClient) int {
 		}
 		fmt.Fprintf(stdout, "added job %s\n", job.ID)
 		return exitOK
+
+	case "validate":
+		return runValidate(args[1:], stdout, stderr)
+
+	case "test":
+		return runTest(args[1:], stdout, stderr)
 
 	case "list", "ls":
 		jobs, err := c.ListJobs()
